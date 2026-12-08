@@ -1,4 +1,5 @@
 use crate::debug_panic_or_return_log;
+use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::io;
 use std::io::Write;
@@ -8,7 +9,7 @@ use common::cli_actions::{CliAction, CliActionResponse};
 use common::cli_actions::CliActionResponse::{Ack, FixtureError, FixtureTypeInfo, UnsupportedCommand};
 use common::logging::LogLevel;
 use common::logging::LogLevel::{Info, UserError, UserSuccess, Warning};
-use common::fixture::{ChannelIndex, ChannelValue, ChannelParameter, PropertyType, FixtureType, ColorPropertyType};
+use common::fixture::{ChannelIndex, ChannelValue, ChannelParameter, PropertyType, Fixture, FixtureType, ColorPropertyType};
 use common::fixture::ChannelError::{ChannelAlreadyInUse, ChannelOutOfRange, UniverseOutOfRange};
 use common::fixture::FixtureError::{ChannelError, DmxStateDesync, FixtureNameAlreadyInUse, FixtureTypeNameAlreadyInUse, InvalidFixture, InvalidFixtureType, InvalidPropertyType, MissingProperty, MultipleColorOutputTypes};
 use common::r_debug_log;
@@ -49,6 +50,10 @@ pub(super) fn execute_cli_action(is_kernel: bool, cli_action: &CliAction) -> (Lo
 
         CliAction::FixtureGetType { fixture_name } => {
             get_fixture_type(fixture_name.clone())
+        },
+
+        CliAction::ListFixtures => {
+            list_fixtures()
         },
 
         CliAction::Exit {save_changes} => {
@@ -235,6 +240,20 @@ pub(crate) fn execute_implicit_cli_action(cli_action: &CliAction) -> CliActionRe
                     FixtureError(e)
                 },
             }
+        }
+
+        CliAction::ListFixtures => {
+            let fixtures = fixture::list_fixtures();
+            if fixtures.is_empty() {
+                r_debug_log!(Info, "A client has sent an implicit ListFixtures-Command. No fixtures registered.");
+            } else {
+                r_debug_log!(
+                    Info,
+                    "A client has sent an implicit ListFixtures-Command. Registered fixtures:\n{}",
+                    format_fixture_table(&fixtures)
+                );
+            }
+            Ack
         }
 
         CliAction::Exit {..} => {
@@ -473,6 +492,138 @@ fn get_fixture_type(fixture_name: String) -> (LogLevel, String) {
     }
 }
 
+/// Lists registered fixtures as a table sorted by fixture type and name.
+///
+/// Returns an informational message when no fixtures are registered.
+fn list_fixtures() -> (LogLevel, String) {
+    let fixtures = fixture::list_fixtures();
+    if fixtures.is_empty() {
+        (Info, "No fixtures registered.".to_string())
+    } else {
+        (
+            Info,
+            format!("Registered fixtures:\n{}", format_fixture_table(&fixtures)),
+        )
+    }
+}
+
+/// Formats fixtures as an aligned table containing their type, name, and start address.
+///
+/// Fixture types are sorted lexicographically, while names use natural ordering
+/// so numeric portions are compared by value (for example, `2` precedes `19`).
+/// Each column is sized to fit its widest value or header.
+fn format_fixture_table(fixtures: &[Fixture]) -> String {
+    let mut rows: Vec<(String, String, String)> = fixtures
+        .iter()
+        .map(|fixture| {
+            let (universe, start_channel) = fixture.get_start_address();
+            (
+                fixture.get_fixture_type(),
+                fixture.get_name().to_string(),
+                format!("{universe}.{start_channel}"),
+            )
+        })
+        .collect();
+
+    rows.sort_by(|left, right| {
+        left.0
+            .cmp(&right.0)
+            .then_with(|| natural_cmp(&left.1, &right.1))
+    });
+
+    let type_width = rows
+        .iter()
+        .map(|row| row.0.chars().count())
+        .max()
+        .unwrap_or(0)
+        .max("Type".len());
+    let name_width = rows
+        .iter()
+        .map(|row| row.1.chars().count())
+        .max()
+        .unwrap_or(0)
+        .max("Name".len());
+    let address_width = rows
+        .iter()
+        .map(|row| row.2.chars().count())
+        .max()
+        .unwrap_or(0)
+        .max("Address".len());
+
+    let mut table = format!(
+        "{:<type_width$} | {:<name_width$} | {:<address_width$}\n",
+        "Type", "Name", "Address"
+    );
+    table.push_str(&format!(
+        "{:-<type_width$} | {:-<name_width$} | {:-<address_width$}",
+        "", "", ""
+    ));
+
+    for (fixture_type, name, address) in rows {
+        table.push_str(&format!(
+            "\n{fixture_type:<type_width$} | {name:<name_width$} | {address:<address_width$}"
+        ));
+    }
+
+    table
+}
+
+/// Compares strings in natural order, treating consecutive ASCII digits as numbers.
+///
+/// When numeric values are equal, the shorter digit sequence sorts first, so
+/// `item2` precedes `item02`.
+fn natural_cmp(left: &str, right: &str) -> Ordering {
+    let mut left = left.chars().peekable();
+    let mut right = right.chars().peekable();
+
+    loop {
+        match (left.peek().copied(), right.peek().copied()) {
+            (Some(left_char), Some(right_char))
+                if left_char.is_ascii_digit() && right_char.is_ascii_digit() =>
+            {
+                let mut left_digits = String::new();
+                while matches!(left.peek(), Some(character) if character.is_ascii_digit()) {
+                    if let Some(character) = left.next() {
+                        left_digits.push(character);
+                    }
+                }
+                let mut right_digits = String::new();
+                while matches!(right.peek(), Some(character) if character.is_ascii_digit()) {
+                    if let Some(character) = right.next() {
+                        right_digits.push(character);
+                    }
+                }
+                let left_significant = left_digits.trim_start_matches('0');
+                let right_significant = right_digits.trim_start_matches('0');
+
+                let numeric_order = left_significant
+                    .len()
+                    .cmp(&right_significant.len())
+                    .then_with(|| left_significant.cmp(right_significant));
+
+                if numeric_order != Ordering::Equal {
+                    return numeric_order;
+                }
+
+                let leading_zero_order = left_digits.len().cmp(&right_digits.len());
+                if leading_zero_order != Ordering::Equal {
+                    return leading_zero_order;
+                }
+            }
+            (Some(left_char), Some(right_char)) => {
+                let character_order = left_char.cmp(&right_char);
+                if character_order != Ordering::Equal {
+                    return character_order;
+                }
+                left.next();
+                right.next();
+            }
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+        }
+    }
+}
 
 /// Handles kernel session shutdown procedures, optionally prompting the user to save changes if unspecified.
 ///

@@ -92,6 +92,10 @@ fn parse_cli_string(command_string: String) -> Result<CliAction,String> {
         Some("type") => {
             Err("Error: \"type\" needs a fixture as argument".to_string())
         }
+        
+        Some("list_fixtures") if arg_count == 0 => {
+            Ok(CliAction::ListFixtures)
+        }
 
         Some("exit") if arg_count <= 1 => {
             parse_exit(line_iter)

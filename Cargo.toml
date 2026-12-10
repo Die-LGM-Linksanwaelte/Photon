@@ -5,5 +5,4 @@ members = [
     "gui",
     "kernel",
     "interface",
-    "common",
-    "launcher"]
+    "common"]

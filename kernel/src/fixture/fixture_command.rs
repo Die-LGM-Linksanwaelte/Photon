@@ -56,5 +56,10 @@ pub(super) enum FixtureCommand {
         fixture_name: String,
         /// Sender channel used to reply with the fixture type name string or an error.
         reply_to: Sender<Result<String, FixtureError>>,
+    },
+
+    /// Lists all registered fixture instances.
+    ListFixtures { 
+        reply_to: Sender<Vec<Fixture>> 
     }
 }

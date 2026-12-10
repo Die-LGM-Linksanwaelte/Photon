@@ -1,5 +1,5 @@
 use std::sync::mpsc::Sender;
-use common::fixture::{ChannelIndex, ChannelValue, FixtureError, PropertyType};
+use common::fixture::{ChannelIndex, ChannelValue, Fixture, FixtureError, PropertyType};
 
 /// Commands sent asynchronously to the fixture engine thread to manage fixture instances
 /// and modify their properties or states.
@@ -59,7 +59,7 @@ pub(super) enum FixtureCommand {
     },
 
     /// Lists all registered fixture instances.
-    ListFixtures { 
-        reply_to: Sender<Vec<Fixture>> 
+    ListFixtures {
+        reply_to: Sender<Vec<Fixture>>
     }
 }

@@ -4,8 +4,9 @@
 //! reserving the top-left cell for the header drawn by the canvas. The number of slot
 //! entries grows to fill the available grid cells.
 
-use eframe::egui;
 use crate::controller::{send_ui_event, UiEvent};
+use crate::virtual_keyboard::{register_keyboard_profile, KeyboardProfile};
+use eframe::egui;
 
 /// Width and height, in points, of one ViewBar grid cell.
 pub const CELL_SIZE: f32 = 48.0;
@@ -228,6 +229,7 @@ impl ViewBarPanel {
                         .desired_width(edit_rect.width())
                         .hint_text("Name"),
                 );
+                register_keyboard_profile(ui.ctx(), &te, KeyboardProfile::Standard);
                 te.request_focus();
                 if te.lost_focus() || ui.input(|inp| inp.key_pressed(egui::Key::Enter)) {
                     action = Some(SlotAction::ConfirmRename(i, draft.clone()));                }

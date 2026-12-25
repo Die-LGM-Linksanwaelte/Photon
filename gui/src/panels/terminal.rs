@@ -5,6 +5,7 @@
 //! history navigation using the arrow keys, and dispatches user commands to the central controller.
 
 use crate::controller::UiEvent;
+use crate::virtual_keyboard::{register_keyboard_profile, KeyboardProfile};
 use crate::UI_EVENT_SENDER;
 use common::logging::LogLevel::*;
 use common::r_log;
@@ -112,7 +113,13 @@ impl TerminalPanel {
                         .num_columns(2)
                         .show(ui, |ui| {
                             ui.label("Command history lenght: ");
-                            if ui.text_edit_singleline(&mut self.settings_text).changed() {
+                            let response = ui.text_edit_singleline(&mut self.settings_text);
+                            register_keyboard_profile(
+                                ui.ctx(),
+                                &response,
+                                KeyboardProfile::Numeric,
+                            );
+                            if response.changed() {
                                 self.settings_text.retain(|c| c.is_ascii_digit());
                             }
                         });
@@ -174,6 +181,7 @@ impl TerminalPanel {
                             .desired_width(f32::INFINITY)
                             .interactive(self.is_active),
                     );
+                    register_keyboard_profile(ui.ctx(), &response, KeyboardProfile::Console);
 
                     if (response.lost_focus() || response.has_focus())
                         && ui.input(|i| i.key_pressed(egui::Key::Enter))

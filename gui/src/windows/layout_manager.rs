@@ -5,6 +5,7 @@
 //! reordering of layout presets and directories, and overwrite protection for presets.
 
 use crate::controller::{send_ui_event, UiEvent};
+use crate::virtual_keyboard::{register_keyboard_profile, KeyboardProfile};
 use common::networking::messages::UserRole::Programmer;
 use eframe::egui;
 use std::path::{Path, PathBuf};
@@ -351,6 +352,7 @@ impl LayoutManagerWindow {
             ui.horizontal(|ui| {
                 ui.label("Name:");
                 let text_edit = ui.text_edit_singleline(&mut self.new_folder_name);
+                register_keyboard_profile(ui.ctx(), &text_edit, KeyboardProfile::Standard);
                 text_edit.request_focus();
 
                 let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -371,9 +373,18 @@ impl LayoutManagerWindow {
 
     /// Recursive function to render directories and JSON layout files.
     fn render_directory(&mut self, ui: &mut egui::Ui, current_dir: &Path) {
-        let Ok(entries) = std::fs::read_dir(current_dir) else {
-            ui.label(egui::RichText::new("Couldn't read directory!").color(egui::Color32::RED));
-            return;
+        let entries = match std::fs::read_dir(current_dir) {
+            Ok(entries) => entries,
+            Err(error) => {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Couldn't read directory {}: {error}",
+                        current_dir.display()
+                    ))
+                    .color(egui::Color32::RED),
+                );
+                return;
+            }
         };
 
         let mut entries: Vec<_> = entries.filter_map(Result::ok).collect();
@@ -396,6 +407,7 @@ impl LayoutManagerWindow {
                             egui::TextEdit::singleline(&mut self.rename_buffer)
                                 .desired_width(150.0),
                         );
+                        register_keyboard_profile(ui.ctx(), &response, KeyboardProfile::Standard);
                         response.request_focus();
 
                         if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
@@ -499,6 +511,7 @@ impl LayoutManagerWindow {
                             egui::TextEdit::singleline(&mut self.rename_buffer)
                                 .desired_width(150.0),
                         );
+                        register_keyboard_profile(ui.ctx(), &response, KeyboardProfile::Standard);
                         response.request_focus();
 
                         if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
@@ -592,6 +605,7 @@ impl LayoutManagerWindow {
             ui.horizontal(|ui| {
                 ui.label("Layout name:");
                 let text_edit = ui.text_edit_singleline(&mut self.input_name);
+                register_keyboard_profile(ui.ctx(), &text_edit, KeyboardProfile::Standard);
                 let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
                 if (ui.button("💾 Save").clicked() || (text_edit.lost_focus() && enter))
                     && !self.input_name.trim().is_empty()

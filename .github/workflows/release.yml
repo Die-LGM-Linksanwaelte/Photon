@@ -1,104 +1,218 @@
-name: Release PHOTON
+name: Build and Release PHOTON
 
-# Runs when a pull request with a release label is merged. The tag and the release are
-# created last, so a failed build leaves neither behind and can simply be re-run.
 on:
-  pull_request:
-    branches: [ "main" ]
-    types: [ closed ]
+  push:
+    tags:
+      - 'v*.*.*'
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
-  check:
-    name: Check version
-    if: >-
-      ${{ github.event.pull_request.merged
-      && contains(join(github.event.pull_request.labels.*.name, ' '), 'release:') }}
+  build-android:
+    name: Build and sign Android APK
     runs-on: ubuntu-latest
-    outputs:
-      version: ${{ steps.version.outputs.version }}
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          ref: ${{ github.event.pull_request.merge_commit_sha }}
-          fetch-depth: 0
 
-      - name: Read version
-        id: version
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v3
+
+      - name: Install Rust Toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK components
         run: |
-          VERSION="$(.github/scripts/version.sh current)"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          if TAGGED="$(git rev-parse -q --verify "refs/tags/v$VERSION^{commit}")" \
-            && [[ "$TAGGED" != "$(git rev-parse HEAD)" ]]; then
-            echo "::error::Tag v$VERSION already exists on another commit ($TAGGED)."
-            exit 1
-          fi
+          sdkmanager --install \
+            "platforms;android-34" \
+            "build-tools;34.0.0" \
+            "ndk;27.2.12479018"
+          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
 
-  build:
-    name: Build
-    needs: check
-    uses: ./.github/workflows/build.yml
-    with:
-      ref: ${{ github.event.pull_request.merge_commit_sha }}
-    secrets: inherit
+      - name: Install cargo-apk
+        run: cargo install cargo-apk --version 0.10.0 --locked
 
-  publish:
-    name: Publish release
-    needs: [ check, build ]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    env:
-      TAG: v${{ needs.check.outputs.version }}
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          ref: ${{ github.event.pull_request.merge_commit_sha }}
-          fetch-depth: 0
-          ssh-key: ${{ secrets.DEPLOY_KEY }}
-
-      - name: Download all builds
-        uses: actions/download-artifact@v4
-        with:
-          pattern: photon-*
-          path: dist
-          merge-multiple: true
-
-      - name: Tag and publish
+      - name: Restore release keystore
         env:
-          GH_TOKEN: ${{ github.token }}
+          ANDROID_RELEASE_KEYSTORE_BASE64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 }}
         run: |
-          ls -l dist
-          if ! git rev-parse -q --verify "refs/tags/$TAG" > /dev/null; then
-            git tag "$TAG"
-            git push origin "refs/tags/$TAG"
-          fi
-          gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes dist/*
+          test -n "$ANDROID_RELEASE_KEYSTORE_BASE64"
+          printf '%s' "$ANDROID_RELEASE_KEYSTORE_BASE64" \
+            | base64 --decode > "$RUNNER_TEMP/photon-release.jks"
+          test -s "$RUNNER_TEMP/photon-release.jks"
 
-  report:
-    name: Update failure issue
-    needs: [ check, build, publish ]
-    if: ${{ always() && needs.check.result != 'skipped' }}
-    runs-on: ubuntu-latest
-    permissions:
-      actions: read
-      contents: read
-      issues: write
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          ref: ${{ github.event.pull_request.merge_commit_sha }}
-      - name: Open or close the issue
+      - name: Build and sign release APK
         env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          RUN_ID: ${{ github.run_id }}
-          RUN_ATTEMPT: ${{ github.run_attempt }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          NOTIFY: ${{ github.event.pull_request.merged_by.login }}
-          ACTION: ${{ needs.publish.result == 'success' && 'close' || 'open' }}
+          CARGO_APK_RELEASE_KEYSTORE: ${{ runner.temp }}/photon-release.jks
+          CARGO_APK_RELEASE_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEYSTORE_PASSWORD }}
+        run: cargo apk build --package gui --lib --release --target aarch64-linux-android
+
+      - name: Verify APK signature
         run: |
-          .github/scripts/failure-issue.sh "$ACTION" "Release failed for PR #$PR_NUMBER"
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose target/release/apk/gui.apk
+
+      - name: Upload Android APK to Release
+        uses: softprops/action-gh-release@v1
+        with:
+          files: target/release/apk/gui.apk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  build-linux:
+    name: Build and package Linux Binaries
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v3
+
+      - name: Install Rust Toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build Linux Release
+        run: cargo build --release
+
+      - name: Rename Binaries
+        run: |
+          cd target/release
+          mv gui photon_client
+          mv kernel photon_kernel
+          mv launcher photon_launcher
+
+      - name: Create Tarball (.tar.gz)
+        run: |
+          cd target/release
+          tar -czvf photon-linux-x64.tar.gz photon_client photon_kernel photon_launcher
+
+      - name: Publish Release
+        uses: softprops/action-gh-release@v1
+        with:
+          files: |
+            target/release/photon-linux-x64.tar.gz
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+
+
+
+  build-windows:
+    name: Build and package Windows Binaries
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v3
+
+      - name: Install Rust Toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc, aarch64-pc-windows-msvc
+
+      - name: Extract Version from Tag
+        id: get_version
+        shell: pwsh
+        run: |
+          $version = "${{ github.ref_name }}".TrimStart('v')
+          echo "VERSION=$version" >> $env:GITHUB_ENV
+          echo "Building version: $version"
+
+      - name: Build Windows x64 Release
+        run: cargo build --release --target x86_64-pc-windows-msvc
+
+      - name: Build Windows ARM64 Release
+        run: cargo build --release --target aarch64-pc-windows-msvc
+
+      - name: Install Inno Setup
+        run: choco install innosetup -y
+
+      - name: Compile Windows Installers
+        shell: pwsh
+        run: |
+          $version = $env:VERSION
+          
+          # --- 1. x64 Installer ---
+          New-Item -ItemType Directory -Force windows_dist | Out-Null
+          Copy-Item "target/x86_64-pc-windows-msvc/release/gui.exe" "windows_dist/photon_client.exe"
+          Copy-Item "target/x86_64-pc-windows-msvc/release/kernel.exe" "windows_dist/photon_kernel.exe"
+          Copy-Item "target/x86_64-pc-windows-msvc/release/launcher.exe" "windows_dist/photon_launcher.exe"
+          
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DMyAppVersion="$version" /DMyArch="x64" installer.iss
+          
+          # --- 2. ARM64 Installer ---
+          Remove-Item -Recurse -Force windows_dist
+          New-Item -ItemType Directory -Force windows_dist | Out-Null
+          Copy-Item "target/aarch64-pc-windows-msvc/release/gui.exe" "windows_dist/photon_client.exe"
+          Copy-Item "target/aarch64-pc-windows-msvc/release/kernel.exe" "windows_dist/photon_kernel.exe"
+          Copy-Item "target/aarch64-pc-windows-msvc/release/launcher.exe" "windows_dist/photon_launcher.exe"
+          
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DMyAppVersion="$version" /DMyArch="ARM64" installer.iss
+
+      - name: Upload Windows Setups to Release
+        uses: softprops/action-gh-release@v1
+        with:
+          files: |
+            output_installer/Photon-Setup-*.exe
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+
+
+
+
+  build-macos:
+    name: Build and package macOS Binaries
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v3
+
+      - name: Install Rust Toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+
+      - name: Extract Version from Tag
+        id: get_version
+        run: |
+          # Strips the 'v' prefix from the tag (e.g., converts 'v0.2.1' to '0.2.1')
+          VERSION=${GITHUB_REF#refs/tags/v}
+          echo "VERSION=$VERSION" >> $GITHUB_ENV
+          echo "Building version: $VERSION"
+
+      - name: Build macOS ARM64 Release
+        run: cargo build --release --target aarch64-apple-darwin
+
+      - name: Build macOS Intel Release
+        run: cargo build --release --target x86_64-apple-darwin
+
+      - name: Create MacOS Installers
+        run: |
+          # --- 1. ARM64 Package ---
+          mkdir -p pkg_root_arm64/usr/local/bin
+          cp target/aarch64-apple-darwin/release/gui pkg_root_arm64/usr/local/bin/photon_client
+          cp target/aarch64-apple-darwin/release/kernel pkg_root_arm64/usr/local/bin/photon_kernel
+          cp target/aarch64-apple-darwin/release/launcher pkg_root_arm64/usr/local/bin/photon_launcher
+          
+          pkgbuild --root pkg_root_arm64 --identifier de.lgm_linksanwaelte.PHOTON --version "${{ env.VERSION }}" --install-location "/" Photon-macOS-ARM64-${{ env.VERSION }}.pkg
+          
+          # --- 2. x86_64 Package ---
+          mkdir -p pkg_root_x86/usr/local/bin
+          cp target/x86_64-apple-darwin/release/gui pkg_root_x86/usr/local/bin/photon_client
+          cp target/x86_64-apple-darwin/release/kernel pkg_root_x86/usr/local/bin/photon_kernel
+          cp target/x86_64-apple-darwin/release/launcher pkg_root_x86/usr/local/bin/photon_launcher
+          
+          pkgbuild --root pkg_root_x86 --identifier de.lgm_linksanwaelte.PHOTON --version "${{ env.VERSION }}" --install-location "/" Photon-macOS-x86_64-${{ env.VERSION }}.pkg
+  
+
+      - name: Upload macOS Assets to Release
+        uses: softprops/action-gh-release@v1
+        with:
+          files: |
+            Photon-macOS-*.pkg
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

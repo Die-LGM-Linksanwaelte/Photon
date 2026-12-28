@@ -4,16 +4,22 @@
 //! Handles startup initialization, logger configuration, window icon embedding,
 //! `eframe` viewport setup, and starts the event loop with [`Gui`].
 
+#[cfg(not(target_os = "android"))]
 use common::logging::LogLevel::*;
+#[cfg(not(target_os = "android"))]
 use common::logging::{FileSink, Logger, TerminalSink};
+#[cfg(not(target_os = "android"))]
 use common::r_log;
+#[cfg(not(target_os = "android"))]
 use eframe::egui;
+#[cfg(not(target_os = "android"))]
 use gui::Gui;
 
 /// Application main entry point.
 ///
 /// Initializes logging sinks, embeds the window icon, configures native viewport options,
 /// and starts the `eframe` event loop with [`Gui`].
+#[cfg(not(target_os = "android"))]
 fn main() -> eframe::Result<()> {
     let log_path = std::env::temp_dir().join("photon_gui.log");
     Logger::global().add_sink(Box::new(FileSink::new(
@@ -52,3 +58,6 @@ fn main() -> eframe::Result<()> {
         Box::new(|cc| Ok(Box::new(Gui::new(cc.egui_ctx.clone())))),
     )
 }
+
+#[cfg(target_os = "android")]
+fn main() {}

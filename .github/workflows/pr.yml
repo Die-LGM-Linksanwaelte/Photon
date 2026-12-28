@@ -1,0 +1,56 @@
+name: Pull Request
+
+on:
+  pull_request:
+    branches: [ "main" ]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build
+    uses: ./.github/workflows/build.yml
+    secrets: inherit
+
+  # The one check to mark as required in the ruleset for main.
+  gate:
+    name: All builds green
+    needs: build
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check build result
+        env:
+          RESULT: ${{ needs.build.result }}
+        run: |
+          echo "Builds: $RESULT"
+          [[ "$RESULT" == "success" ]]
+
+  report:
+    name: Update failure issue
+    needs: build
+    # Pull requests from forks only get a read-only token.
+    if: ${{ !cancelled() && github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v5
+      - name: Open or close the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          NOTIFY: ${{ github.event.pull_request.user.login }}
+          ACTION: ${{ needs.build.result == 'success' && 'close' || 'open' }}
+        run: .github/scripts/failure-issue.sh "$ACTION" "Build failed in PR #$PR_NUMBER"

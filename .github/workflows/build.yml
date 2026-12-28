@@ -1,0 +1,236 @@
+name: Build all platforms
+
+# Shared by pr.yml and release.yml, so a PR is tested with exactly the steps that build a release.
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: "Commit to build. Empty: the commit of the calling event."
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  detect:
+    name: Detect platforms
+    runs-on: ubuntu-latest
+    outputs:
+      android: ${{ steps.android.outputs.enabled }}
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Check whether the GUI is set up for Android
+        id: android
+        run: |
+          if grep -q '^\[package\.metadata\.android\]' gui/Cargo.toml; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::gui/Cargo.toml has no [package.metadata.android], skipping the APK."
+          fi
+
+  android:
+    name: Android
+    needs: detect
+    # Pull requests from forks have no access to the signing key.
+    if: >-
+      ${{ needs.detect.outputs.android == 'true'
+      && github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Install Rust Toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      # The runner image already ships the Android SDK in $ANDROID_HOME.
+      - name: Install Android SDK components
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          (yes || true) | "$SDKMANAGER" --licenses > /dev/null
+          "$SDKMANAGER" --install \
+            "platforms;android-34" \
+            "build-tools;34.0.0" \
+            "ndk;27.2.12479018"
+          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+
+      - name: Install cargo-apk
+        run: cargo install cargo-apk --version 0.10.0 --locked
+
+      - name: Restore release keystore
+        env:
+          ANDROID_RELEASE_KEYSTORE_BASE64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 }}
+        run: |
+          if [[ -z "$ANDROID_RELEASE_KEYSTORE_BASE64" ]]; then
+            echo "::error::Secret ANDROID_RELEASE_KEYSTORE_BASE64 is missing."
+            exit 1
+          fi
+          printf '%s' "$ANDROID_RELEASE_KEYSTORE_BASE64" \
+            | base64 --decode > "$RUNNER_TEMP/photon-release.jks"
+          test -s "$RUNNER_TEMP/photon-release.jks"
+
+      - name: Build and sign release APK
+        env:
+          CARGO_APK_RELEASE_KEYSTORE: ${{ runner.temp }}/photon-release.jks
+          CARGO_APK_RELEASE_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEYSTORE_PASSWORD }}
+        run: cargo apk build --package gui --lib --release --target aarch64-linux-android
+
+      - name: Verify APK signature
+        run: |
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose target/release/apk/gui.apk
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: photon-android
+          path: target/release/apk/gui.apk
+          if-no-files-found: error
+          retention-days: 7
+
+  linux:
+    name: Linux
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Install Rust Toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build Linux Release
+        run: cargo build --release
+
+      - name: Create Tarball (.tar.gz)
+        run: |
+          cd target/release
+          mv gui photon_client
+          mv kernel photon_kernel
+          mv launcher photon_launcher
+          tar -czvf photon-linux-x64.tar.gz photon_client photon_kernel photon_launcher
+
+      - name: Upload tarball
+        uses: actions/upload-artifact@v4
+        with:
+          name: photon-linux
+          path: target/release/photon-linux-x64.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  windows:
+    name: Windows
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Install Rust Toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc, aarch64-pc-windows-msvc
+
+      - name: Read version
+        run: echo "VERSION=$(bash .github/scripts/version.sh current)" >> "$GITHUB_ENV"
+
+      - name: Build Windows x64 Release
+        run: cargo build --release --target x86_64-pc-windows-msvc
+
+      - name: Build Windows ARM64 Release
+        run: cargo build --release --target aarch64-pc-windows-msvc
+
+      - name: Install Inno Setup
+        run: choco install innosetup -y
+
+      - name: Compile Windows Installers
+        shell: pwsh
+        run: |
+          $targets = [ordered]@{
+            "x64"   = "x86_64-pc-windows-msvc"
+            "ARM64" = "aarch64-pc-windows-msvc"
+          }
+          foreach ($arch in $targets.Keys) {
+            $release = "target/$($targets[$arch])/release"
+            if (Test-Path windows_dist) { Remove-Item -Recurse -Force windows_dist }
+            New-Item -ItemType Directory windows_dist | Out-Null
+            Copy-Item "$release/gui.exe" "windows_dist/photon_client.exe"
+            Copy-Item "$release/kernel.exe" "windows_dist/photon_kernel.exe"
+            Copy-Item "$release/launcher.exe" "windows_dist/photon_launcher.exe"
+
+            & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DMyAppVersion="$env:VERSION" /DMyArch="$arch" installer.iss
+            if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed for $arch" }
+          }
+
+      - name: Upload installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: photon-windows
+          path: output_installer/Photon-Setup-*.exe
+          if-no-files-found: error
+          retention-days: 7
+
+  macos:
+    name: macOS
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Install Rust Toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+
+      - name: Read version
+        run: echo "VERSION=$(bash .github/scripts/version.sh current)" >> "$GITHUB_ENV"
+
+      - name: Build macOS ARM64 Release
+        run: cargo build --release --target aarch64-apple-darwin
+
+      - name: Build macOS Intel Release
+        run: cargo build --release --target x86_64-apple-darwin
+
+      - name: Create macOS Installers
+        run: |
+          package() {
+            local target="$1" arch="$2" root="pkg_root_$2"
+            mkdir -p "$root/usr/local/bin"
+            cp "target/$target/release/gui" "$root/usr/local/bin/photon_client"
+            cp "target/$target/release/kernel" "$root/usr/local/bin/photon_kernel"
+            cp "target/$target/release/launcher" "$root/usr/local/bin/photon_launcher"
+            pkgbuild --root "$root" --identifier de.lgm_linksanwaelte.PHOTON \
+              --version "$VERSION" --install-location "/" "Photon-macOS-$arch-$VERSION.pkg"
+          }
+          package aarch64-apple-darwin ARM64
+          package x86_64-apple-darwin x86_64
+
+      - name: Upload installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: photon-macos
+          path: Photon-macOS-*.pkg
+          if-no-files-found: error
+          retention-days: 7

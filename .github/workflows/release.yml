@@ -100,4 +100,5 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           NOTIFY: ${{ github.event.pull_request.merged_by.login }}
           ACTION: ${{ needs.publish.result == 'success' && 'close' || 'open' }}
-        run: .github/scripts/failure-issue.sh "$ACTION" "Release failed for PR #$PR_NUMBER"
+        run: |
+          .github/scripts/failure-issue.sh "$ACTION" "Release failed for PR #$PR_NUMBER"

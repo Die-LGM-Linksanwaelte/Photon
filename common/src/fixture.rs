@@ -252,6 +252,17 @@ impl Fixture {
     pub fn get_name(&self) -> &str {
         &self.name
     }
+
+    /// Returns this fixture's DMX start address.
+    ///
+    /// # Returns
+    ///
+    /// A tuple containing the universe index followed by the starting channel
+    /// index. Both indices use the same zero-based addressing as fixture
+    /// creation commands.
+    pub fn get_start_address(&self) -> (UniverseIndex, ChannelIndex) {
+        (self.universe, self.start_channel)
+    }
 }
 
 /// Errors that can occur when managing fixtures and fixture types.

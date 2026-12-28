@@ -1,6 +1,6 @@
 name: Build all platforms
 
-# Shared by pr.yml and release.yml, so a PR is tested with exactly the steps that build a release.
+# Shared by pr.yml, release.yml and cache.yml, so a PR is tested with exactly the steps that build a release.
 on:
   workflow_call:
     inputs:
@@ -45,7 +45,8 @@ jobs:
     # Pull requests from forks have no access to the signing key.
     if: >-
       ${{ needs.detect.outputs.android == 'true'
-      && github.event.pull_request.head.repo.full_name == github.repository }}
+      && (github.event_name == 'push'
+      || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: ubuntu-latest
 
     steps:
@@ -58,6 +59,9 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
 
       # The runner image already ships the Android SDK in $ANDROID_HOME.
       - name: Install Android SDK components
@@ -116,6 +120,9 @@ jobs:
       - name: Install Rust Toolchain
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+
       - name: Build Linux Release
         run: cargo build --release
 
@@ -149,6 +156,9 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc, aarch64-pc-windows-msvc
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
 
       - name: Read version
         run: echo "VERSION=$(bash .github/scripts/version.sh current)" >> "$GITHUB_ENV"
@@ -191,7 +201,9 @@ jobs:
 
   macos:
     name: macOS
-    runs-on: macos-latest
+    # The arm64 runners behind macos-latest are often out of capacity and jobs get cancelled
+    # after waiting 15 minutes. The Intel runners are not affected and build both targets.
+    runs-on: macos-15-intel
 
     steps:
       - name: Checkout Repository
@@ -203,6 +215,9 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin, x86_64-apple-darwin
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
 
       - name: Read version
         run: echo "VERSION=$(bash .github/scripts/version.sh current)" >> "$GITHUB_ENV"

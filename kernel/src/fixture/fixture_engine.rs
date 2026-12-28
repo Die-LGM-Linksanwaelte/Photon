@@ -117,6 +117,11 @@ impl FixtureEngine {
                 FixtureCommand::GetType {fixture_name, reply_to} => {
                     reply_to.send(self.get_fixture_type_from_string(fixture_name)).unwrap();
                 }
+
+                FixtureCommand::ListFixtures { reply_to } => {
+                    let fixtures: Vec<Fixture> = self.fixtures.values().cloned().collect();
+                    reply_to.send(fixtures).unwrap();
+                }
             }
 
             if dmx_config_changed {
@@ -589,6 +594,21 @@ pub fn get_fixture_type(fixture_name: String) -> Result<String, FixtureError> {
     };
 
     let engine_tx = FIXTURE_ACTION_SENDER.get().expect("CRITICAL: Engine not running!");
+    engine_tx.send(cmd).unwrap();
+
+    reply_rx.recv().unwrap()
+}
+
+pub fn list_fixtures() -> Vec<Fixture> {
+    let (reply_tx, reply_rx) = mpsc::channel();
+
+    let cmd = FixtureCommand::ListFixtures {
+        reply_to: reply_tx,
+    };
+
+    let engine_tx = FIXTURE_ACTION_SENDER
+        .get()
+        .expect("CRITICAL: Engine not running!");
     engine_tx.send(cmd).unwrap();
 
     reply_rx.recv().unwrap()

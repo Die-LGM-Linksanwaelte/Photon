@@ -43,6 +43,9 @@ COMMANDS:
       
       Example: type spot1
 
+  list_fixtures
+      Lists fixtures ordered by type and name, with each fixture's universe.start_channel address.
+
 --------------------------------------------------------------------------------
 VALUE FORMATS (<value>):
   1. Percentage:

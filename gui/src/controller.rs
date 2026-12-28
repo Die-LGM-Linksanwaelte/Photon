@@ -9,11 +9,14 @@
 //! - Processing network messages ([`TcpServerMessage`]) received from the kernel server.
 //! - Handling UI action events and updating central application states (`ConnectionState`, `SessionState`).
 
+use std::cmp::PartialEq;
+use crate::canvas::CanvasLayout;
 use crate::configuration::GuiLayout;
+use crate::controller::UiEvent::SetConnectionState;
 use crate::network::connection_state::SessionState::{LoggedIn, LoggedOut, LoginFailed};
 use crate::network::connection_state::{ConnectionState, SessionState};
 use crate::network::udp_client::MAX_CHANNEL;
-use crate::panels;
+use crate::{panels, GuiMode};
 use crate::panels::terminal::TextFragment;
 use crate::panels::{Tab, TabSaveData};
 use common::logging::LogLevel;
@@ -42,6 +45,7 @@ pub enum UiEvent {
     ///Saves the Gui layout to a gui_config.json file
     SaveGuiLayout {
         path: PathBuf,
+        user_role: UserRole,
     },
     LoadGuiLayout {
         path: PathBuf,
@@ -78,6 +82,12 @@ pub enum UiEvent {
     CloseTab {
         tab: Tab,
     },
+    /// Wechselt zu einem Canvas-Seiten-Slot (0..=9).
+    SwitchCanvasSlot(usize),
+    /// Benennt einen Canvas-Seiten-Slot um.
+    RenameCanvasSlot { slot: usize, name: String },
+    /// Leert einen Canvas-Seiten-Slot.
+    ClearCanvasSlot(usize),
 }
 
 impl Display for UiEvent {
@@ -99,11 +109,19 @@ impl Display for UiEvent {
             UiEvent::LogoutRequest => write!(f, "LogoutRequest"),
             UiEvent::DisconnectRequest => write!(f, "DisconnectRequest"),
             UiEvent::SubscribeRequest { topic } => write!(f, "SubscribeRequest, topic: {}", topic),
-            UiEvent::SaveGuiLayout { path } => write!(f, "SaveGuiLayout: {}", path.display()),
+            UiEvent::SaveGuiLayout { path, user_role } => write!(
+                f,
+                "SaveGuiLayout, path: {}, UserRole: {}",
+                path.display(),
+                user_role
+            ),
             UiEvent::LoadGuiLayout { path } => write!(f, "LoadGuiLayout: {}", path.display()),
             UiEvent::ResetGuiLayout => write!(f, "ResetGuiLayout"),
             UiEvent::CloseTab { tab } => write!(f, "CloseTab: {}", tab),
             UiEvent::UnsubscribeRequest { topic } => write!(f, "UnsubscribeRequest: {}", topic),
+            UiEvent::SwitchCanvasSlot(slot) => write!(f, "SwitchCanvasSlot: {}", slot),
+            UiEvent::RenameCanvasSlot { slot, name } => write!(f, "RenameCanvasSlot: {} -> {}", slot, name),
+            UiEvent::ClearCanvasSlot(slot) => write!(f, "ClearCanvasSlot: {}", slot),
         }
     }
 }
@@ -117,26 +135,35 @@ impl Display for UiEvent {
 pub(crate) fn handle_dmx_data(
     dmx_receiver: &Receiver<(u8, [u8; MAX_CHANNEL])>,
     tree: &mut DockState<Tab>,
+    canvas_layout: &mut CanvasLayout,
+    ui_mode: &GuiMode,
 ) {
     while let Ok((universe_id, dmx_data)) = dmx_receiver.try_recv() {
-        for (_, tab) in tree.iter_all_tabs_mut() {
-            if let Tab::Universe(panel) = tab {
-                if panel.selected_universe - 1 == universe_id {
-                    panel.dmx_data.copy_from_slice(&dmx_data);
+        if ui_mode == &GuiMode::Classic {
+            for (_, tab) in tree.iter_all_tabs_mut() {
+                if let Tab::Universe(panel) = tab {
+                    if panel.selected_universe - 1 == universe_id {
+                        panel.dmx_data.copy_from_slice(&dmx_data);
+                    }
+                }
+            }
+        } else {
+            let current_slot = canvas_layout.current_slot;
+            if let Some(slot) = canvas_layout.slots.get_mut(current_slot).and_then(Option::as_mut) {
+                for widget in &mut slot.canvas.widgets {
+                    if let Tab::Universe(panel) = &mut widget.content {
+                        if panel.selected_universe - 1 == universe_id {
+                            panel.dmx_data.copy_from_slice(&dmx_data);
+                        }
+                    }
                 }
             }
         }
     }
 }
 
-pub fn get_tab_count(tab: &Tab, tree: &mut DockState<Tab>) -> u32 {
-    let mut count = 0;
-    for (_, tab_in_tree) in tree.iter_all_tabs_mut() {
-        if tab.is_same_type(tab_in_tree) {
-            count += 1;
-        }
-    }
-    count
+pub fn get_tab_count<'a>(tab: &Tab, tabs: impl Iterator<Item = &'a Tab>) -> u32 {
+    tabs.filter(|candidate| tab.is_same_type(candidate)).count() as u32
 }
 
 /// Thread-safe helper to send a [`UiEvent`] into the global [`crate::UI_EVENT_SENDER`] channel.
@@ -169,7 +196,7 @@ pub fn log_level_to_color32(level: LogLevel) -> Color32 {
     }
 }
 
-fn save_gui_layout(path_buf: PathBuf, tree: &mut DockState<Tab>) {
+fn save_gui_layout(path_buf: PathBuf, tree: &mut DockState<Tab>, user_role: UserRole) {
     if let Some(parent) = path_buf.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -194,18 +221,17 @@ fn save_gui_layout(path_buf: PathBuf, tree: &mut DockState<Tab>) {
             },
             Tab::Terminal(_) => TabSaveData::Terminal,
             Tab::Patch(_) => TabSaveData::Patch,
+            Tab::ViewBar(panel) => TabSaveData::ViewBar { slot_count: panel.slots.len() },
         }
     });
 
-    let gui_config = GuiLayout {
-        //TODO richtige werte anpassen!!!!
-        role: UserRole::Programmer,
-        name: "".to_string(),
+    let gui_layout = GuiLayout {
+        role: user_role,
         description: "".to_string(),
         window_layout: saved_layout,
     };
 
-    if let Err(e) = serde_json::to_writer_pretty(file, &gui_config) {
+    if let Err(e) = serde_json::to_writer_pretty(file, &gui_layout) {
         r_log!(Error, "Failed to serialize GUI config: {}", e);
     }
 }
@@ -237,8 +263,10 @@ fn load_gui_layout(path_buf: PathBuf, tree: &mut DockState<Tab>) {
                 panel.selected_universe = *selected_universe;
                 Tab::Universe(panel)
             }
+            TabSaveData::ViewBar { slot_count } => {
+                Tab::ViewBar(panels::view_bar::ViewBarPanel::new(0, *slot_count))
+            }
         });
-
 
     let mut id = 1;
     for (_, tab) in tree.iter_all_tabs_mut() {
@@ -252,6 +280,10 @@ fn load_gui_layout(path_buf: PathBuf, tree: &mut DockState<Tab>) {
                 id += 1;
             }
             Tab::Universe(p) => {
+                p.tab_id = id;
+                id += 1;
+            }
+            Tab::ViewBar(p) => {
                 p.tab_id = id;
                 id += 1;
             }
@@ -311,6 +343,17 @@ fn process_terminal_command(
         }
     }
 }
+
+impl PartialEq<GuiMode> for &GuiMode {
+    fn eq(&self, other: &GuiMode) -> bool {
+        match (self, other) {
+            (GuiMode::Classic, GuiMode::Classic) => true,
+            (GuiMode::Canvas, GuiMode::Canvas) => true,
+            _ => false,
+        }
+    }
+}
+
 /// Drains incoming network messages ([`TcpServerMessage`]) from the TCP receiver channel
 /// and updates UI tabs or triggers connection state changes.
 ///
@@ -320,6 +363,8 @@ fn process_terminal_command(
 pub(crate) fn handle_incoming_network_data(
     tcp_receiver: &mut Option<Receiver<TcpServerMessage>>,
     tree: &mut DockState<Tab>,
+    canvas_layout: &mut CanvasLayout,
+    ui_mode: &GuiMode
 ) {
     if let Some(tcp_receiver) = tcp_receiver {
         while let Ok(msg) = tcp_receiver.try_recv() {
@@ -328,14 +373,31 @@ pub(crate) fn handle_incoming_network_data(
                     answer,
                     response_id,
                 } => {
-                    for (_, tab) in tree.iter_all_tabs_mut() {
-                        if let Tab::Terminal(panel) = tab {
-                            if panel.tab_id == response_id {
-                                let (log_level, ref answer_string) = answer;
-                                panel.add_fragments(vec![TextFragment {
-                                    text: format!("[{}]: {}", log_level, answer_string),
-                                    color: log_level_to_color32(log_level),
-                                }]);
+                    if ui_mode == GuiMode::Classic {
+                        for (_, tab) in tree.iter_all_tabs_mut() {
+                            if let Tab::Terminal(panel) = tab {
+                                if panel.tab_id == response_id {
+                                    let (log_level, ref answer_string) = answer;
+                                    panel.add_fragments(vec![TextFragment {
+                                        text: format!("[{}]: {}", log_level, answer_string),
+                                        color: log_level_to_color32(log_level),
+                                    }]);
+                                }
+                            }
+                        }
+                    } else {
+                        let current_slot = canvas_layout.current_slot;
+                        if let Some(slot) = canvas_layout.slots.get_mut(current_slot).and_then(Option::as_mut) {
+                            for widget in &mut slot.canvas.widgets {
+                                if let Tab::Terminal(panel) = &mut widget.content {
+                                    if panel.tab_id == response_id {
+                                        let (log_level, ref answer_string) = answer;
+                                        panel.add_fragments(vec![TextFragment {
+                                            text: format!("[{}]: {}", log_level, answer_string),
+                                            color: log_level_to_color32(log_level),
+                                        }]);
+                                    }
+                                }
                             }
                         }
                     }
@@ -366,9 +428,20 @@ pub(crate) fn handle_incoming_network_data(
                 }
                 TcpServerMessage::TopicUpdate { data } => match data {
                     TopicPayload::DMXConfiguration(dmx_config) => {
-                        for (_, tab) in tree.iter_all_tabs_mut() {
-                            if let Tab::Universe(panel) = tab {
-                                panel.device_configuration = Some(dmx_config.clone());
+                        if ui_mode == GuiMode::Classic {
+                            for (_, tab) in tree.iter_all_tabs_mut() {
+                                if let Tab::Universe(panel) = tab {
+                                    panel.device_configuration = Some(dmx_config.clone());
+                                }
+                            }
+                        } else {
+                            let current_slot = canvas_layout.current_slot;
+                            if let Some(slot) = canvas_layout.slots.get_mut(current_slot).and_then(Option::as_mut) {
+                                for widget in &mut slot.canvas.widgets {
+                                    if let Tab::Universe(panel) = &mut widget.content {
+                                        panel.device_configuration = Some(dmx_config.clone());
+                                    }
+                                }
                             }
                         }
                     }
@@ -394,7 +467,9 @@ pub(crate) fn handle_incoming_network_data(
                 }
                 TcpServerMessage::Kicked { reason } => {
                     r_log!(UserError, "Client was kicked: {}", reason);
-                    //TODO
+                    send_ui_event(SetConnectionState {
+                        state: ConnectionState::Kicked,
+                    });
                 }
                 TcpServerMessage::ImplicitCommandOutput { .. } => {} //TODO..
                 TcpServerMessage::EditGranted { .. } => {}
@@ -415,11 +490,13 @@ pub(crate) fn handle_incoming_network_data(
 /// * `tcp_sender` - Mutable reference to the optional TCP client sender channel.
 /// * `connection_state` - Mutable reference to the application's central [`ConnectionState`].
 /// * `tree` - Mutable reference to the UI docking tree.
+/// * `canvas_layout` - Mutable reference to the canvas layout manager.
 pub(crate) fn handle_events(
     ui_receiver: &Receiver<UiEvent>,
     tcp_sender: &mut Option<Sender<TcpClientMessage>>,
     connection_state: &mut ConnectionState,
     tree: &mut DockState<Tab>,
+    canvas_layout: &mut CanvasLayout,
 ) {
     while let Ok(event) = ui_receiver.try_recv() {
         r_debug_log!(Info, "UIEvent: {}", event);
@@ -516,11 +593,14 @@ pub(crate) fn handle_events(
                     }
                 }
             }
-            UiEvent::SaveGuiLayout { path } => {
-                save_gui_layout(path, tree);
+            UiEvent::SaveGuiLayout { path, user_role } => {
+                save_gui_layout(path, tree, user_role);
             }
             UiEvent::LoadGuiLayout { path } => {
                 load_gui_layout(PathBuf::new().join(path), tree);
+                for (_, tab) in tree.iter_all_tabs_mut() {
+                    tab.on_open(connection_state.clone());
+                }
             }
             UiEvent::ResetGuiLayout => {
                 load_gui_layout(
@@ -529,11 +609,23 @@ pub(crate) fn handle_events(
                 );
             }
             UiEvent::CloseTab { tab } => {
-                if get_tab_count(&tab, tree) == 0 {
+                let tabs = tree
+                    .iter_all_tabs_mut()
+                    .map(|(_, existing)| &*existing)
+                    .chain(
+                        canvas_layout
+                            .slots
+                            .iter()
+                            .flatten()
+                            .flat_map(|slot| slot.canvas.widgets.iter())
+                            .map(|widget| &widget.content),
+                    );
+                if get_tab_count(&tab, tabs) == 0 {
                     let topic_option: Option<SubscribeTopic> = match tab {
                         Tab::Terminal { .. } => None,
                         Tab::Universe { .. } => Some(SubscribeTopic::DMXConfiguration),
                         Tab::Patch { .. } => None,
+                        Tab::ViewBar { .. } => None,
                     };
                     if let Some(topic) = topic_option {
                         send_ui_event(UiEvent::UnsubscribeRequest { topic });
@@ -547,6 +639,15 @@ pub(crate) fn handle_events(
                         r_log!(Error, "Failed to send unsubscribe message: {}", e);
                     }
                 }
+            }
+            UiEvent::SwitchCanvasSlot(slot) => {
+                canvas_layout.switch_to(slot);
+            }
+            UiEvent::RenameCanvasSlot { slot, name } => {
+                canvas_layout.rename_slot(slot, name);
+            }
+            UiEvent::ClearCanvasSlot(slot) => {
+                canvas_layout.clear_slot(slot);
             }
         }
     }

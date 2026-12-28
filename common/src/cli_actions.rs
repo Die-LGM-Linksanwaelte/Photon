@@ -61,6 +61,9 @@ pub enum CliAction {
         fixture_name: String,
     },
 
+    /// Lists all registered fixtures.
+    ListFixtures,
+
     /// Shuts down the application, optionally saving configuration changes.
     ///
     /// **Behavior based on `save_changes`:**
@@ -118,6 +121,8 @@ impl Display for CliAction {
                 write!(f, "exit {:?}", save_changes),
             CliAction::OtherCommands {command} =>
                 write!(f, "{}", command),
+            CliAction::ListFixtures =>
+                write!(f, "list_fixtures")
         }
     }
 }

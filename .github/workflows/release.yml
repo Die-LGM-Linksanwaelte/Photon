@@ -1,7 +1,8 @@
 name: Release PHOTON
 
-# Runs when a pull request with a release label is merged. The tag and the release are
-# created last, so a failed build leaves neither behind and can simply be re-run.
+# Runs when a pull request with a release label is merged and publishes the builds of that
+# pull request. It only builds again if they are missing or were made from other files.
+# The tag and the release are created last, so a failure leaves neither behind.
 on:
   pull_request:
     branches: [ "main" ]
@@ -17,8 +18,12 @@ jobs:
       ${{ github.event.pull_request.merged
       && contains(join(github.event.pull_request.labels.*.name, ' '), 'release:') }}
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
     outputs:
       version: ${{ steps.version.outputs.version }}
+      pr_run: ${{ steps.reuse.outputs.run }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -36,9 +41,34 @@ jobs:
             exit 1
           fi
 
+      - name: Look for the builds of the pull request
+        id: reuse
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # The run may still be finishing if the merge came right after the last check.
+          for _ in {1..12}; do
+            IFS=' ' read -r RUN STATUS RESULT < <(gh api \
+              "repos/$GITHUB_REPOSITORY/actions/workflows/pr.yml/runs?event=pull_request&head_sha=$HEAD_SHA" \
+              --jq '.workflow_runs[0] | "\(.id // "") \(.status) \(.conclusion)"') || true
+            [[ -n "${RUN:-}" && "$STATUS" != "completed" ]] || break
+            sleep 5
+          done
+          [[ "${RESULT:-}" == "success" ]] || RUN=""
+          if [[ -n "$RUN" ]] \
+            && gh run download "$RUN" --name source-tree --dir "$RUNNER_TEMP/tree" \
+            && [[ "$(cat "$RUNNER_TEMP/tree/source-tree.txt")" == "$(git rev-parse 'HEAD^{tree}')" ]]; then
+            echo "run=$RUN" >> "$GITHUB_OUTPUT"
+            echo "::notice::Publishing the builds of run $RUN."
+          else
+            echo "::notice::No matching builds from the pull request, building again."
+          fi
+
   build:
     name: Build
     needs: check
+    if: ${{ needs.check.outputs.pr_run == '' }}
     uses: ./.github/workflows/build.yml
     with:
       ref: ${{ github.event.pull_request.merge_commit_sha }}
@@ -47,8 +77,12 @@ jobs:
   publish:
     name: Publish release
     needs: [ check, build ]
+    if: >-
+      ${{ !cancelled() && needs.check.result == 'success'
+      && (needs.build.result == 'success' || needs.check.outputs.pr_run != '') }}
     runs-on: ubuntu-latest
     permissions:
+      actions: read
       contents: write
     env:
       TAG: v${{ needs.check.outputs.version }}
@@ -65,6 +99,8 @@ jobs:
           pattern: photon-*
           path: dist
           merge-multiple: true
+          run-id: ${{ needs.check.outputs.pr_run || github.run_id }}
+          github-token: ${{ github.token }}
 
       - name: Tag and publish
         env:

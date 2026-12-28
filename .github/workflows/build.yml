@@ -39,6 +39,18 @@ jobs:
             echo "::notice::gui/Cargo.toml has no [package.metadata.android], skipping the APK."
           fi
 
+      # Lets release.yml verify that these builds were made from exactly the merged files.
+      - name: Record source tree
+        run: git rev-parse 'HEAD^{tree}' > source-tree.txt
+
+      - name: Upload source tree
+        uses: actions/upload-artifact@v4
+        with:
+          name: source-tree
+          path: source-tree.txt
+          overwrite: true
+          retention-days: 14
+
   android:
     name: Android
     needs: detect
@@ -105,7 +117,8 @@ jobs:
           name: photon-android
           path: target/release/apk/gui.apk
           if-no-files-found: error
-          retention-days: 7
+          overwrite: true
+          retention-days: 14
 
   linux:
     name: Linux
@@ -140,7 +153,8 @@ jobs:
           name: photon-linux
           path: target/release/photon-linux-x64.tar.gz
           if-no-files-found: error
-          retention-days: 7
+          overwrite: true
+          retention-days: 14
 
   windows:
     name: Windows
@@ -197,12 +211,13 @@ jobs:
           name: photon-windows
           path: output_installer/Photon-Setup-*.exe
           if-no-files-found: error
-          retention-days: 7
+          overwrite: true
+          retention-days: 14
 
   macos:
     name: macOS
-    # The arm64 runners behind macos-latest are often out of capacity and jobs get cancelled
-    # after waiting 15 minutes. The Intel runners are not affected and build both targets.
+    # GitHub is short of macOS runners and cancels jobs that wait for 15 minutes, on arm64
+    # (macos-latest) even more often than on Intel. "Re-run failed jobs" only repeats this one.
     runs-on: macos-15-intel
 
     steps:
@@ -248,4 +263,5 @@ jobs:
           name: photon-macos
           path: Photon-macOS-*.pkg
           if-no-files-found: error
-          retention-days: 7
+          overwrite: true
+          retention-days: 14

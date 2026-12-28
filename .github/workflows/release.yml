@@ -80,7 +80,7 @@ jobs:
   report:
     name: Update failure issue
     needs: [ check, build, publish ]
-    if: ${{ always() && (contains(needs.*.result, 'failure') || needs.publish.result == 'success') }}
+    if: ${{ always() && needs.check.result != 'skipped' }}
     runs-on: ubuntu-latest
     permissions:
       actions: read

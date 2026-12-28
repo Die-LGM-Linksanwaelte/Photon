@@ -31,15 +31,20 @@ log="$(mktemp)"
 
 # The gate job only repeats the result of the builds.
 gh api --paginate "repos/$GH_REPO/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs?per_page=100" \
-  --jq '.jobs[] | select(.conclusion == "failure" and .name != "All builds green")
+  --jq '.jobs[] | select((.conclusion | IN("failure", "cancelled", "timed_out")) and .name != "All builds green")
         | [.id, .name, .html_url, ([.steps[] | select(.conclusion == "failure") | .name] | join(", "))] | join("\u001f")' |
 while IFS=$'\x1f' read -r id name url steps; do
   {
     echo
     echo "## $name"
-    echo "Failed step: **${steps:-unknown}** ([full log]($url))"
+    if [[ -n "$steps" ]]; then
+      echo "Failed step: **$steps** ([full log]($url))"
+    else
+      echo "No step failed: the job was cancelled, timed out or GitHub found no runner ([details]($url))."
+    fi
     echo
   } >> "$body"
+  [[ -n "$steps" ]] || continue
 
   if gh api "repos/$GH_REPO/actions/jobs/$id/logs" > "$log" < /dev/null; then
     {

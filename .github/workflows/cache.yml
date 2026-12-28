@@ -1,0 +1,20 @@
+name: Build main
+
+# Pull requests can only reuse caches from their own branch and from main,
+# so building main lets every new pull request start with a warm cache.
+on:
+  push:
+    branches: [ "main" ]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-main
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build
+    uses: ./.github/workflows/build.yml
+    secrets: inherit

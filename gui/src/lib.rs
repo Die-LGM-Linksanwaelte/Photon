@@ -7,6 +7,7 @@ use crate::network::connection_state::ConnectionState::Connected;
 use crate::network::udp_client;
 use crate::network::udp_client::MAX_CHANNEL;
 use crate::windows::layout_manager::LayoutManagerWindow;
+use canvas::CanvasLayout;
 use common::fixture::FixtureType;
 use common::logging::LogLevel::*;
 use common::networking::messages::UserRole;
@@ -23,12 +24,15 @@ use panels::Tab;
 use std::net::ToSocketAddrs;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender};
-use std::sync::{mpsc, LazyLock, RwLock};
+use std::sync::{mpsc, LazyLock, OnceLock, RwLock};
+use virtual_keyboard::{register_keyboard_profile, KeyboardProfile, VirtualKeyboard};
 
+pub mod canvas;
 pub mod configuration;
 pub mod controller;
 pub mod network;
 pub mod panels;
+pub mod virtual_keyboard;
 /// Submodule containing modal and standalone GUI windows (e.g. Layout Manager).
 pub mod windows;
 
@@ -36,12 +40,100 @@ pub mod windows;
 pub static UI_EVENT_SENDER: LazyLock<RwLock<Option<Sender<UiEvent>>>> =
     LazyLock::new(|| RwLock::new(None));
 
+#[cfg(any(target_os = "android", test))]
+fn android_key_to_char(key: egui::Key, shift: bool) -> Option<char> {
+    match key {
+        egui::Key::A => Some(if shift { 'A' } else { 'a' }),
+        egui::Key::B => Some(if shift { 'B' } else { 'b' }),
+        egui::Key::C => Some(if shift { 'C' } else { 'c' }),
+        egui::Key::D => Some(if shift { 'D' } else { 'd' }),
+        egui::Key::E => Some(if shift { 'E' } else { 'e' }),
+        egui::Key::F => Some(if shift { 'F' } else { 'f' }),
+        egui::Key::G => Some(if shift { 'G' } else { 'g' }),
+        egui::Key::H => Some(if shift { 'H' } else { 'h' }),
+        egui::Key::I => Some(if shift { 'I' } else { 'i' }),
+        egui::Key::J => Some(if shift { 'J' } else { 'j' }),
+        egui::Key::K => Some(if shift { 'K' } else { 'k' }),
+        egui::Key::L => Some(if shift { 'L' } else { 'l' }),
+        egui::Key::M => Some(if shift { 'M' } else { 'm' }),
+        egui::Key::N => Some(if shift { 'N' } else { 'n' }),
+        egui::Key::O => Some(if shift { 'O' } else { 'o' }),
+        egui::Key::P => Some(if shift { 'P' } else { 'p' }),
+        egui::Key::Q => Some(if shift { 'Q' } else { 'q' }),
+        egui::Key::R => Some(if shift { 'R' } else { 'r' }),
+        egui::Key::S => Some(if shift { 'S' } else { 's' }),
+        egui::Key::T => Some(if shift { 'T' } else { 't' }),
+        egui::Key::U => Some(if shift { 'U' } else { 'u' }),
+        egui::Key::V => Some(if shift { 'V' } else { 'v' }),
+        egui::Key::W => Some(if shift { 'W' } else { 'w' }),
+        egui::Key::X => Some(if shift { 'X' } else { 'x' }),
+        egui::Key::Y => Some(if shift { 'Y' } else { 'y' }),
+        egui::Key::Z => Some(if shift { 'Z' } else { 'z' }),
+        egui::Key::Num0 => Some(if shift { '=' } else { '0' }),
+        egui::Key::Num1 => Some(if shift { '!' } else { '1' }),
+        egui::Key::Num2 => Some(if shift { '"' } else { '2' }),
+        egui::Key::Num3 => Some(if shift { '§' } else { '3' }),
+        egui::Key::Num4 => Some(if shift { '$' } else { '4' }),
+        egui::Key::Num5 => Some(if shift { '%' } else { '5' }),
+        egui::Key::Num6 => Some(if shift { '&' } else { '6' }),
+        egui::Key::Num7 => Some(if shift { '/' } else { '7' }),
+        egui::Key::Num8 => Some(if shift { '(' } else { '8' }),
+        egui::Key::Num9 => Some(if shift { ')' } else { '9' }),
+        egui::Key::Space => Some(' '),
+        egui::Key::Period => Some(if shift { ':' } else { '.' }),
+        egui::Key::Colon => Some(':'),
+        egui::Key::Comma => Some(if shift { ';' } else { ',' }),
+        egui::Key::Semicolon => Some(';'),
+        egui::Key::Minus => Some(if shift { '_' } else { '-' }),
+        egui::Key::Plus => Some(if shift { '*' } else { '+' }),
+        egui::Key::Equals => Some('='),
+        egui::Key::Slash => Some(if shift { '?' } else { '/' }),
+        egui::Key::Backslash => Some(if shift { '`' } else { '\\' }),
+        egui::Key::Pipe => Some('|'),
+        egui::Key::Questionmark => Some('?'),
+        egui::Key::OpenBracket => Some('['),
+        egui::Key::CloseBracket => Some(']'),
+        egui::Key::Backtick => Some('`'),
+        egui::Key::Quote => Some('\''),
+        _ => None,
+    }
+}
+
+#[cfg(any(target_os = "android", test))]
+fn add_android_keyboard_text_events(events: &mut Vec<egui::Event>) {
+    let mut translated = Vec::with_capacity(events.len() * 2);
+    for event in events.drain(..) {
+        let text = match &event {
+            egui::Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } if !modifiers.ctrl && !modifiers.command && !modifiers.alt => {
+                android_key_to_char(*key, modifiers.shift)
+            }
+            _ => None,
+        };
+        translated.push(event);
+        if let Some(ch) = text {
+            translated.push(egui::Event::Text(ch.to_string()));
+        }
+    }
+    *events = translated;
+}
+
 /// Global thread-safe path pointing to the OS-specific application configuration directory
 /// (e.g., `~/.config/photon` on Linux, `%APPDATA%\photon` on Windows).
 ///
 /// Automatically creates the directory tree and writes the initial `default.json` layout preset on first access.
+static ANDROID_CONFIG_DIR: OnceLock<PathBuf> = OnceLock::new();
+
 pub static APP_CONFIG_DIR: LazyLock<PathBuf> = LazyLock::new(|| {
-    let mut path = dirs::config_dir().unwrap_or_else(|| PathBuf::from("config"));
+    let mut path = ANDROID_CONFIG_DIR
+        .get()
+        .cloned()
+        .or_else(dirs::config_dir)
+        .unwrap_or_else(|| PathBuf::from("config"));
     path.push("photon");
 
     let _ = std::fs::create_dir_all(&path);
@@ -59,6 +151,16 @@ pub static APP_CONFIG_DIR: LazyLock<PathBuf> = LazyLock::new(|| {
 
     path
 });
+
+/// Describes the active Gui-mode
+#[derive(Clone, PartialEq)]
+pub enum GuiMode {
+    /// Classic Dockign and tab system (egui_dock).
+    Classic,
+    /// Free Canvas Mode.
+    Canvas,
+}
+
 /// The main GUI application state structure.
 ///
 /// Holds the docking state tree, user session parameters, network connection states,
@@ -98,10 +200,16 @@ pub struct Gui {
     pub draft_username: String,
     /// Temporary draft role selection used in the session settings window.
     pub draft_role: UserRole,
-
+    /// THe active window-layout path
     pub window_layout: PathBuf,
-
+    /// Device config for Universe Panel
     pub device_configuration: Option<Vec<FixtureType>>,
+    /// Active layout-mode
+    pub gui_mode: GuiMode,
+    /// Canvas-Layout (mehrere Seiten) für den Canvas-Modus.
+    pub canvas_layout: CanvasLayout,
+    /// Touch-friendly in-app keyboard for Android text fields.
+    pub virtual_keyboard: VirtualKeyboard,
 }
 
 impl Gui {
@@ -143,6 +251,9 @@ impl Gui {
             draft_role: UserRole::Programmer,
             window_layout: APP_CONFIG_DIR.join("window_layouts/default.json"),
             device_configuration: None,
+            gui_mode: GuiMode::Classic,
+            canvas_layout: CanvasLayout::new(),
+            virtual_keyboard: VirtualKeyboard::default(),
         };
 
         if let Some(target) = parse_args() {
@@ -197,13 +308,18 @@ impl Gui {
                             new_tab_id,
                             self.connection_state
                                 == Connected {
-                                session_state: SessionState::LoggedIn,
-                            },
+                                    session_state: SessionState::LoggedIn,
+                                },
                         );
-
-                        self.tree
-                            .main_surface_mut()
-                            .push_to_focused_leaf(Tab::Terminal(new_terminal_panel));
+                        let tab = Tab::Terminal(new_terminal_panel);
+                        match self.gui_mode {
+                            GuiMode::Classic => {
+                                self.tree.main_surface_mut().push_to_focused_leaf(tab);
+                            }
+                            GuiMode::Canvas => {
+                                self.canvas_layout.current_canvas_mut().place_widget_auto(tab, 6, 4);
+                            }
+                        }
                         ui.close_menu();
                     }
 
@@ -212,9 +328,15 @@ impl Gui {
                         self.next_tab_id += 1;
 
                         let new_patch_panel = panels::patch::PatchPanel::new(new_tab_id);
-                        self.tree
-                            .main_surface_mut()
-                            .push_to_focused_leaf(Tab::Patch(new_patch_panel));
+                        let tab = Tab::Patch(new_patch_panel);
+                        match self.gui_mode {
+                            GuiMode::Classic => {
+                                self.tree.main_surface_mut().push_to_focused_leaf(tab);
+                            }
+                            GuiMode::Canvas => {
+                                self.canvas_layout.current_canvas_mut().place_widget_auto(tab, 6, 4);
+                            }
+                        }
                         ui.close_menu();
                     }
 
@@ -230,16 +352,69 @@ impl Gui {
                         self.next_tab_id += 1;
 
                         let new_universe_panel = panels::universe::UniversePanel::new(new_tab_id);
-                        self.tree
-                            .main_surface_mut()
-                            .push_to_focused_leaf(Tab::Universe(new_universe_panel));
+                        let tab = Tab::Universe(new_universe_panel);
+                        match self.gui_mode {
+                            GuiMode::Classic => {
+                                self.tree.main_surface_mut().push_to_focused_leaf(tab);
+                            }
+                            GuiMode::Canvas => {
+                                self.canvas_layout.current_canvas_mut().place_widget_auto(tab, 6, 4);
+                            }
+                        }
                         ui.close_menu();
+                    }
+
+                    if self.gui_mode == GuiMode::Canvas {
+                        if ui.button("Views (ViewBar)").clicked() {
+                            let new_tab_id = self.next_tab_id;
+                            self.next_tab_id += 1;
+                            let tab = Tab::ViewBar(panels::view_bar::ViewBarPanel::new(new_tab_id, 10));
+                            self.canvas_layout.current_canvas_mut().place_widget_auto(tab, 1, 10);
+                            ui.close_menu();
+                        }
+
+                        ui.menu_button("Pages", |ui| {
+                            for i in 0..self.canvas_layout.slots.len() {
+                                let slot_name = if let Some(slot) = &self.canvas_layout.slots[i] {
+                                    format!("{:02}: {}", i + 1, slot.name)
+                                } else {
+                                    format!("{:02}: (Leer)", i + 1)
+                                };
+                                let is_current = self.canvas_layout.current_slot == i;
+                                if ui.selectable_label(is_current, slot_name).clicked() {
+                                    self.canvas_layout.switch_to(i);
+                                    ui.close_menu();
+                                }
+                            }
+                            ui.separator();
+                            if ui.button("＋  Neue Seite").clicked() {
+                                let next_idx = self.canvas_layout.slots.len();
+                                self.canvas_layout.switch_to(next_idx);
+                                ui.close_menu();
+                            }
+                        });
                     }
 
                     ui.separator();
 
+                    ui.menu_button("Layout Mode", |ui| {
+                        if ui.radio(self.gui_mode == GuiMode::Classic, "Classic (Tabs & Dock)").clicked() {
+                            self.gui_mode = GuiMode::Classic;
+                            ui.close_menu();
+                        }
+                        if ui.radio(self.gui_mode == GuiMode::Canvas, "Canvas Mode").clicked() {
+                            self.gui_mode = GuiMode::Canvas;
+                            ui.close_menu();
+                        }
+                    });
+
+                    ui.separator();
+
                     if ui.button("Save window layout").clicked() {
-                        send_ui_event(UiEvent::SaveGuiLayout { path: self.window_layout.clone() });
+                        send_ui_event(UiEvent::SaveGuiLayout {
+                            path: self.window_layout.clone(),
+                            user_role: self.role.clone(),
+                        });
                         ui.close_menu();
                     }
                     if ui.button("Save window layout as...").clicked() {
@@ -265,12 +440,20 @@ impl Gui {
     /// * `ctx` - The `egui::Context` reference.
     pub fn draw_central_panel(&mut self, ctx: &egui::Context, is_active: bool) {
         egui::CentralPanel::default().show(ctx, |ui| {
-            ui.add_enabled_ui(is_active, |ui| {
-                let mut tab_viewer = MyTabViewer {};
-                DockArea::new(&mut self.tree)
-                    .style(egui_dock::Style::from_egui(ui.style().as_ref()))
-                    .show_inside(ui, &mut tab_viewer);
-            });
+            match self.gui_mode {
+                GuiMode::Classic => {
+                    ui.add_enabled_ui(is_active, |ui| {
+                        let mut tab_viewer = MyTabViewer {};
+                        DockArea::new(&mut self.tree)
+                            .style(egui_dock::Style::from_egui(ui.style().as_ref()))
+                            .show_inside(ui, &mut tab_viewer);
+                    });
+                }
+                GuiMode::Canvas => {
+                    // Canvas-Modus mit Slot-Sidebar: freie Widget-Positionierung per Maus-Aufziehen
+                    self.canvas_layout.ui(ui);
+                }
+            }
 
             if !is_active {
                 let mut backdrop_rect = ctx.screen_rect();
@@ -300,7 +483,13 @@ impl Gui {
                             .show(ui, |ui| {
                                 ui.label("Server adress ");
                                 ui.horizontal(|ui| {
-                                    ui.text_edit_singleline(&mut self.server_address);
+                                    let response =
+                                        ui.text_edit_singleline(&mut self.server_address);
+                                    register_keyboard_profile(
+                                        ui.ctx(),
+                                        &response,
+                                        KeyboardProfile::Standard,
+                                    );
                                     if ui.button("connect").clicked() {
                                         self.connect_to_server();
                                     }
@@ -313,15 +502,21 @@ impl Gui {
                                 .num_columns(2)
                                 .show(ui, |ui| {
                                     ui.label("Username ");
-                                    ui.text_edit_singleline(&mut self.draft_username);
+                                    let response =
+                                        ui.text_edit_singleline(&mut self.draft_username);
+                                    register_keyboard_profile(
+                                        ui.ctx(),
+                                        &response,
+                                        KeyboardProfile::Standard,
+                                    );
                                     ui.end_row();
 
                                     ui.label("Role");
                                     egui::ComboBox::from_id_source("role_combo")
                                         .selected_text(match self.draft_role {
-                                             UserRole::Programmer => "Programmer",
-                                             UserRole::BlindProgrammer => "Programmer Blind",
-                                             UserRole::Showrunner => "Showrunner",
+                                            UserRole::Programmer => "Programmer",
+                                            UserRole::BlindProgrammer => "Programmer Blind",
+                                            UserRole::Showrunner => "Showrunner",
                                         })
                                         .show_ui(ui, |ui| {
                                             ui.selectable_value(
@@ -346,7 +541,12 @@ impl Gui {
                                     let password_edit =
                                         egui::TextEdit::singleline(&mut self.password)
                                             .password(true);
-                                    ui.add(password_edit);
+                                    let response = ui.add(password_edit);
+                                    register_keyboard_profile(
+                                        ui.ctx(),
+                                        &response,
+                                        KeyboardProfile::Standard,
+                                    );
                                     ui.end_row();
                                 });
                             ui.add_space(10.0);
@@ -407,7 +607,12 @@ impl Gui {
                         .num_columns(2)
                         .show(ui, |ui| {
                             ui.label("Server address ");
-                            ui.text_edit_singleline(&mut self.server_address);
+                            let response = ui.text_edit_singleline(&mut self.server_address);
+                            register_keyboard_profile(
+                                ui.ctx(),
+                                &response,
+                                KeyboardProfile::Standard,
+                            );
                         });
                     ui.add_space(10.0);
 
@@ -426,7 +631,7 @@ impl Gui {
         if request_conn_close {
             is_connection_open = false;
         }
-        
+
         self.show_connection_settings = is_connection_open;
     }
 
@@ -448,7 +653,12 @@ impl Gui {
                         .num_columns(2)
                         .show(ui, |ui| {
                             ui.label("Username ");
-                            ui.text_edit_singleline(&mut self.draft_username);
+                            let response = ui.text_edit_singleline(&mut self.draft_username);
+                            register_keyboard_profile(
+                                ui.ctx(),
+                                &response,
+                                KeyboardProfile::Standard,
+                            );
                             ui.end_row();
 
                             ui.label("Role");
@@ -480,7 +690,12 @@ impl Gui {
                             ui.label("Password");
                             let password_edit =
                                 egui::TextEdit::singleline(&mut self.password).password(true);
-                            ui.add(password_edit);
+                            let response = ui.add(password_edit);
+                            register_keyboard_profile(
+                                ui.ctx(),
+                                &response,
+                                KeyboardProfile::Standard,
+                            );
                             ui.end_row();
                         });
                     ui.add_space(10.0);
@@ -525,6 +740,64 @@ impl Gui {
         self.show_session_settings = is_session_open;
     }
 
+    /// Shows the Widget-selector-popup.
+    pub fn draw_canvas_placement_popup(&mut self, ctx: &egui::Context) {
+        if self.canvas_layout.current_canvas_mut().pending_placement.is_none() {
+            return;
+        }
+
+        let logged_in = self.connection_state == Connected { session_state: SessionState::LoggedIn };
+        let mut chosen: Option<Tab> = None;
+        let mut cancel = false;
+
+        egui::Window::new("Place Widget")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    if ui.button("Terminal").clicked() {
+                        let id = self.next_tab_id;
+                        self.next_tab_id += 1;
+                        chosen = Some(Tab::Terminal(panels::terminal::TerminalPanel::new(id, logged_in)));
+                    }
+                    if ui.button("Universe").clicked() {
+                        let _ = self.ui_event_sender.send(UiEvent::SubscribeRequest { topic: DMXConfiguration });
+                        let id = self.next_tab_id;
+                        self.next_tab_id += 1;
+                        chosen = Some(Tab::Universe(panels::universe::UniversePanel::new(id)));
+                    }
+                    if ui.button("Patch").clicked() {
+                        let id = self.next_tab_id;
+                        self.next_tab_id += 1;
+                        chosen = Some(Tab::Patch(panels::patch::PatchPanel::new(id)));
+                    }
+                    if ui.button("Views").clicked() {
+                        let id = self.next_tab_id;
+                        self.next_tab_id += 1;
+                        let slot_count = if let Some(region) = &self.canvas_layout.current_canvas_mut().pending_placement {
+                            (region.col_span * region.row_span).saturating_sub(1).max(10)
+                        } else {
+                            10
+                        };
+                        chosen = Some(Tab::ViewBar(panels::view_bar::ViewBarPanel::new(id, slot_count)));
+                    }
+                    ui.add_space(10.0);
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+
+        if let Some(tab) = chosen {
+            if let Some(region) = self.canvas_layout.current_canvas_mut().pending_placement.take() {
+                self.canvas_layout.current_canvas_mut().place_widget(tab, region);
+            }
+        } else if cancel {
+            self.canvas_layout.current_canvas_mut().pending_placement = None;
+        }
+    }
+
     /// Renders the bottom status bar displaying connection status indicator, username, role, and application version.
     ///
     /// # Arguments
@@ -533,7 +806,9 @@ impl Gui {
         egui::TopBottomPanel::bottom("bottom_bar").show(ctx, |ui| {
             ui.horizontal(|ui| {
                 let status_color = match &self.connection_state {
-                    ConnectionState::Disconnected | ConnectionState::Error => egui::Color32::RED,
+                    ConnectionState::Disconnected
+                    | ConnectionState::Error
+                    | ConnectionState::Kicked => egui::Color32::RED,
                     ConnectionState::ConnectionPending => egui::Color32::YELLOW,
                     Connected { session_state } => match session_state {
                         SessionState::LoginFailed(_) => egui::Color32::YELLOW,
@@ -556,14 +831,19 @@ impl Gui {
                 };
 
                 let font_id = egui::TextStyle::Body.resolve(ui.style());
-                let galley = ui.painter().layout_no_wrap(label_text, font_id, ui.visuals().text_color());
+                let galley =
+                    ui.painter()
+                        .layout_no_wrap(label_text, font_id, ui.visuals().text_color());
 
                 let circle_radius = 4.0;
                 let spacing = 6.0;
                 let total_width = (circle_radius * 2.0) + spacing + galley.size().x;
-                let total_height = (circle_radius * 2.0).max(galley.size().y).max(ui.spacing().interact_size.y);
+                let total_height = (circle_radius * 2.0)
+                    .max(galley.size().y)
+                    .max(ui.spacing().interact_size.y);
 
-                let (rect, status_response) = ui.allocate_exact_size(vec2(total_width, total_height), egui::Sense::click());
+                let (rect, status_response) =
+                    ui.allocate_exact_size(vec2(total_width, total_height), egui::Sense::click());
 
                 if ui.is_rect_visible(rect) {
                     if status_response.hovered() {
@@ -575,7 +855,8 @@ impl Gui {
                     }
 
                     let circle_center = egui::pos2(rect.min.x + circle_radius, rect.center().y);
-                    ui.painter().circle_filled(circle_center, circle_radius, status_color);
+                    ui.painter()
+                        .circle_filled(circle_center, circle_radius, status_color);
 
                     let text_pos = egui::pos2(
                         rect.min.x + (circle_radius * 2.0) + spacing,
@@ -589,7 +870,8 @@ impl Gui {
                     ui.painter().galley(text_pos, galley, text_color);
                 }
 
-                let status_response = status_response.on_hover_cursor(egui::CursorIcon::PointingHand);
+                let status_response =
+                    status_response.on_hover_cursor(egui::CursorIcon::PointingHand);
 
                 if status_response.clicked() {
                     ui.memory_mut(|mem| mem.toggle_popup(popup_id));
@@ -626,11 +908,11 @@ impl Gui {
                         if ui
                             .add_enabled(
                                 matches!(
-                                self.connection_state,
-                                Connected {
-                                    session_state: SessionState::LoggedIn
-                                }
-                            ),
+                                    self.connection_state,
+                                    Connected {
+                                        session_state: SessionState::LoggedIn
+                                    }
+                                ),
                                 egui::Button::new("Logout"),
                             )
                             .clicked()
@@ -659,10 +941,19 @@ impl Gui {
                 );
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(format!(
-                        "Photon Version: {}",
-                        networking::messages::get_protocol_version().1)
-                    );
+                    ui.horizontal(|ui| {
+                        ui.label(format!(
+                            "Photon Version: {}",
+                            networking::messages::get_protocol_version().1
+                        ));
+                        if self.virtual_keyboard.is_open() {
+                            if ui.small_button("⌨ Keyboard schließen").clicked() {
+                                self.virtual_keyboard.close();
+                            }
+                        } else if ui.small_button("⌨ Keyboard").clicked() {
+                            self.virtual_keyboard.open(ctx.memory(|mem| mem.focused()));
+                        }
+                    });
                 });
             });
         });
@@ -675,13 +966,30 @@ impl eframe::App for Gui {
     /// Processes queued DMX packets, network server messages, and UI events,
     /// then renders all UI components and panels.
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        controller::handle_dmx_data(&self.dmx_receiver, &mut self.tree);
-        controller::handle_incoming_network_data(&mut self.tcp_listen_receiver, &mut self.tree);
+        self.virtual_keyboard.begin_frame(ctx);
+
+        #[cfg(target_os = "android")]
+        if ctx.wants_keyboard_input() {
+            ctx.input_mut(|input| add_android_keyboard_text_events(&mut input.events));
+        }
+
+        controller::handle_dmx_data(
+            &self.dmx_receiver,
+            &mut self.tree,
+            &mut self.canvas_layout,
+            &self.gui_mode,
+        );
+        controller::handle_incoming_network_data(
+            &mut self.tcp_listen_receiver,
+            &mut self.tree,
+            &mut self.canvas_layout,
+            &self.gui_mode);
         controller::handle_events(
             &self.ui_event_receiver,
             &mut self.tcp_write_sender,
             &mut self.connection_state,
             &mut self.tree,
+            &mut self.canvas_layout,
         );
 
         let is_active = self.connection_state
@@ -694,8 +1002,10 @@ impl eframe::App for Gui {
         self.draw_central_panel(ctx, is_active);
         self.draw_connection_settings(ctx);
         self.draw_session_settings(ctx);
+        self.draw_canvas_placement_popup(ctx);
 
         self.layout_manager.show(ctx);
+        self.virtual_keyboard.draw(ctx);
     }
 
     /// Application exit callback.
@@ -709,6 +1019,84 @@ impl eframe::App for Gui {
         }
 
         send_ui_event(UiEvent::DisconnectRequest);
+    }
+}
+
+#[cfg(test)]
+mod android_keyboard_tests {
+    use super::*;
+
+    #[test]
+    fn translates_physical_key_events_in_order() {
+        let mut events = vec![egui::Event::Key {
+            key: egui::Key::A,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::default(),
+        }];
+
+        add_android_keyboard_text_events(&mut events);
+
+        assert_eq!(
+            events,
+            vec![
+                egui::Event::Key {
+                    key: egui::Key::A,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::default(),
+                },
+                egui::Event::Text("a".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn maps_shifted_keys_and_leaves_control_keys_unmapped() {
+        assert_eq!(android_key_to_char(egui::Key::Num1, true), Some('!'));
+        assert_eq!(android_key_to_char(egui::Key::OpenBracket, false), Some('['));
+        assert_eq!(android_key_to_char(egui::Key::Enter, false), None);
+    }
+}
+
+#[cfg(target_os = "android")]
+#[no_mangle]
+fn android_main(app: winit::platform::android::activity::AndroidApp) {
+    use common::logging::{FileSink, Logger, TerminalSink};
+    use winit::platform::android::EventLoopBuilderExtAndroid;
+
+    let internal_data_path = app.internal_data_path();
+    if let Some(path) = &internal_data_path {
+        let log_path = path.join("rektal_gui.log");
+        if let Some(log_path) = log_path.to_str() {
+            Logger::global().add_sink(Box::new(FileSink::new(log_path)));
+        }
+    }
+    Logger::global().add_sink(Box::new(TerminalSink { cli_prompt: None }));
+
+    match internal_data_path {
+        Some(path) => {
+            if ANDROID_CONFIG_DIR.set(path.join("config")).is_err() {
+                r_log!(Error, "Android config directory was already initialized");
+            }
+        }
+        None => r_log!(Error, "Android internal data directory is unavailable"),
+    }
+
+    let mut options = eframe::NativeOptions::default();
+    options.event_loop_builder = Some(Box::new(move |builder| {
+        builder.with_android_app(app);
+    }));
+
+    r_log!(Info, "Starting R.E.K.T.A.L. on Android");
+    if let Err(error) = eframe::run_native(
+        "R.E.K.T.A.L.",
+        options,
+        Box::new(|cc| Ok(Box::new(Gui::new(cc.egui_ctx.clone())))),
+    ) {
+        r_log!(Error, "Failed to start Android GUI: {}", error);
     }
 }
 

@@ -2,9 +2,16 @@ name: Build main
 
 # Pull requests can only reuse caches from their own branch and from main,
 # so building main lets every new pull request start with a warm cache.
+# Only dependencies are cached, so nothing needs to be built while they stay the same.
 on:
+  workflow_dispatch:
   push:
     branches: [ "main" ]
+    paths:
+      - "**/Cargo.toml"
+      - "**/Cargo.lock"
+      - ".github/workflows/build.yml"
+      - ".github/workflows/cache.yml"
 
 permissions:
   contents: read

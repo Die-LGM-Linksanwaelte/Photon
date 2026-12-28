@@ -5,7 +5,9 @@ members = [
     "gui",
     "kernel",
     "interface",
-    "common"]
+    "common",
+    "launcher"
+]
 
 [patch.crates-io]
 # android-activity 0.5.2 panics on Android's null saved-state pointer at startup.

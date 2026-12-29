@@ -1,0 +1,43 @@
+name: Release Label
+
+# Applies a changed release label to a pull request that was already checked.
+on:
+  pull_request:
+    branches: [ "main" ]
+    types: [ labeled, unlabeled ]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: label-${{ github.event.pull_request.number }}-${{ startsWith(github.event.label.name, 'release:') }}
+
+jobs:
+  version:
+    name: Version
+    if: ${{ startsWith(github.event.label.name, 'release:') }}
+    uses: ./.github/workflows/version.yml
+    permissions:
+      contents: read
+      pull-requests: read
+    secrets: inherit
+
+  restart:
+    name: Repeat checks
+    needs: version
+    # A version commit starts new checks anyway. Forks only get a read-only token.
+    if: >-
+      ${{ !cancelled() && needs.version.result != 'skipped' && needs.version.outputs.bumped != 'true'
+      && github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+      - name: Repeat what depends on the label
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          READY: ${{ needs.version.outputs.ready }}
+        run: .github/scripts/repeat-checks.sh

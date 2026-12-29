@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # Reads and sets the PHOTON version.
 #
-#   version.sh current                    print the version in common/Cargo.toml
+#   version.sh current [commit]           print the version in common/Cargo.toml
 #   version.sh next patch|minor|major     print the version after the highest vX.Y.Z tag
 #   version.sh set X.Y.Z                  write the version into every crate
 set -euo pipefail
 
 case "${1:-}" in
   current)
-    sed -n 's/^version = "\([^"]*\)".*/\1/p' common/Cargo.toml | sed -n 1p
+    if [[ -n "${2:-}" ]]; then git show "$2:common/Cargo.toml"; else cat common/Cargo.toml; fi \
+      | sed -n 's/^version = "\([^"]*\)".*/\1/p' | sed -n 1p
     ;;
   next)
     latest="$(git tag --list 'v*' | sed -nE 's/^v([0-9]+\.[0-9]+\.[0-9]+)$/\1/p' | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)"
@@ -27,7 +28,7 @@ case "${1:-}" in
     done
     ;;
   *)
-    echo "Usage: $0 current | next patch|minor|major | set X.Y.Z" >&2
+    echo "Usage: $0 current [commit] | next patch|minor|major | set X.Y.Z" >&2
     exit 2
     ;;
 esac

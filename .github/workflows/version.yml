@@ -1,14 +1,16 @@
 name: Release Version
 
-# Choosing the label release:patch, release:minor or release:major on a pull request
-# commits the matching version to its branch. Merging it then publishes the release.
-# pr.yml calls this before building, so that nothing is built with an outdated version.
+# Every pull request needs exactly one of these labels before it is built:
+#   release:patch, release:minor, release:major   commit the next version to its branch,
+#                                                 merging it then publishes the release
+#   release:none                                  keep the version of main, no release
+# Called by pr.yml before building and by label.yml when a label changes.
 on:
-  pull_request:
-    branches: [ "main" ]
-    types: [ labeled, unlabeled ]
   workflow_call:
     outputs:
+      ready:
+        description: "'true' if exactly one release label is set."
+        value: ${{ jobs.bump.outputs.ready }}
       bumped:
         description: "'true' if a version commit was pushed. It starts its own builds."
         value: ${{ jobs.bump.outputs.bumped }}
@@ -20,14 +22,13 @@ jobs:
   bump:
     name: Set version
     # Pull requests from forks have no access to the deploy key.
-    if: >-
-      ${{ github.event.pull_request.head.repo.full_name == github.repository
-      && (github.event.label == null || startsWith(github.event.label.name, 'release:')) }}
+    if: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
       pull-requests: read
     outputs:
+      ready: ${{ steps.commit.outputs.ready }}
       bumped: ${{ steps.commit.outputs.bumped }}
     steps:
       # Pushing with the deploy key, unlike GITHUB_TOKEN, starts the builds for the new commit.
@@ -43,22 +44,22 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: |
-          # Ask for the current labels, the ones in the event are outdated when a run is repeated.
-          LABELS="$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/labels" --jq '.[].name')"
-          mapfile -t parts < <(sed -nE 's/^release:(patch|minor|major)$/\1/p' <<< "$LABELS")
-          if [[ "${#parts[@]}" -eq 0 ]]; then
-            echo "No release label."
+          if ! LABEL="$(.github/scripts/release-label.sh "$PR_NUMBER")"; then
+            echo "::notice::Waiting for a release label, nothing is built until then."
             exit 0
           fi
-          if [[ "${#parts[@]}" -gt 1 ]]; then
-            echo "::error::Choose only one of release:patch, release:minor and release:major."
-            exit 1
-          fi
+          echo "ready=true" >> "$GITHUB_OUTPUT"
 
-          VERSION="$(.github/scripts/version.sh next "${parts[0]}")"
+          if [[ "$LABEL" == "none" ]]; then
+            VERSION="$(.github/scripts/version.sh current "origin/$BASE_REF")"
+            echo "### No release, the version stays $VERSION" >> "$GITHUB_STEP_SUMMARY"
+          else
+            VERSION="$(.github/scripts/version.sh next "$LABEL")"
+            echo "### This pull request releases v$VERSION" >> "$GITHUB_STEP_SUMMARY"
+          fi
           .github/scripts/version.sh set "$VERSION"
-          echo "### This pull request releases v$VERSION" >> "$GITHUB_STEP_SUMMARY"
 
           if git diff --quiet; then
             echo "Version is already $VERSION."

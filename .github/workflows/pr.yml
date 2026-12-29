@@ -23,18 +23,35 @@ jobs:
   build:
     name: Build
     needs: version
+    # Wait for a release label. label.yml repeats this run once there is one.
     # After a version commit, the run for that commit does the build.
-    if: ${{ !cancelled() && needs.version.result != 'failure' && needs.version.outputs.bumped != 'true' }}
+    if: >-
+      ${{ !cancelled() && needs.version.outputs.bumped != 'true'
+      && (needs.version.outputs.ready == 'true'
+      || github.event.pull_request.head.repo.full_name != github.repository) }}
     uses: ./.github/workflows/build.yml
     secrets: inherit
 
   # The one check to mark as required in the ruleset for main.
   gate:
     name: All builds green
-    needs: build
+    needs: [ version, build ]
     if: ${{ always() }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
+      - uses: actions/checkout@v5
+
+      - name: Check release label
+        if: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: .github/scripts/release-label.sh "$PR_NUMBER"
+
       - name: Check build result
         env:
           RESULT: ${{ needs.build.result }}

@@ -297,7 +297,7 @@ impl Canvas {
         painter.text(
             hdr.min + egui::vec2(8.0, 5.0),
             egui::Align2::LEFT_TOP,
-            format!("⠿  {}", widget.content.title()),
+            format!("{}", widget.content.title()),
             font.clone(),
             c.text,
         );

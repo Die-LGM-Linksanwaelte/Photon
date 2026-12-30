@@ -38,28 +38,42 @@ jobs:
           fetch-depth: 0
           ssh-key: ${{ secrets.DEPLOY_KEY }}
 
+      # The branch may be older than these scripts, so take them from the merge with main,
+      # like the workflow itself.
+      - uses: actions/checkout@v5
+        with:
+          path: merged
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
       - name: Commit version
         id: commit
         env:
+          SCRIPTS: merged/.github/scripts
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: |
-          if ! LABEL="$(.github/scripts/release-label.sh "$PR_NUMBER")"; then
+          STATUS=0
+          LABEL="$("$SCRIPTS/release-label.sh" "$PR_NUMBER")" || STATUS=$?
+          if [[ "$STATUS" -eq 3 ]]; then
             echo "::notice::Waiting for a release label, nothing is built until then."
             exit 0
+          elif [[ "$STATUS" -ne 0 ]]; then
+            echo "::error::Could not read the release label (exit code $STATUS)."
+            exit 1
           fi
           echo "ready=true" >> "$GITHUB_OUTPUT"
 
           if [[ "$LABEL" == "none" ]]; then
-            VERSION="$(.github/scripts/version.sh current "origin/$BASE_REF")"
+            VERSION="$("$SCRIPTS/version.sh" current "origin/$BASE_REF")"
             echo "### No release, the version stays $VERSION" >> "$GITHUB_STEP_SUMMARY"
           else
-            VERSION="$(.github/scripts/version.sh next "$LABEL")"
+            VERSION="$("$SCRIPTS/version.sh" next "$LABEL")"
             echo "### This pull request releases v$VERSION" >> "$GITHUB_STEP_SUMMARY"
           fi
-          .github/scripts/version.sh set "$VERSION"
+          "$SCRIPTS/version.sh" set "$VERSION"
 
           if git diff --quiet; then
             echo "Version is already $VERSION."

@@ -1,6 +1,6 @@
 [package]
 name = "gui"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2021"
 
 [dependencies]
@@ -12,6 +12,7 @@ common = { path = "../common" }
 egui_extras = "0.28"
 img_crate = { package = "image", version = "0.25", default-features = false, features = ["png"] }
 egui = "0.28"
+egui-phosphor = { version = "0.6.0", default-features = false, features = ["regular"] }
 bincode = "1.3.3"
 dirs = "5.0"
 

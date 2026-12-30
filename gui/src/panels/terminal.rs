@@ -6,7 +6,7 @@
 
 use crate::controller::UiEvent;
 use crate::virtual_keyboard::{register_keyboard_profile, KeyboardProfile};
-use crate::UI_EVENT_SENDER;
+use crate::{icons, UI_EVENT_SENDER};
 use common::logging::LogLevel::*;
 use common::r_log;
 use eframe::egui;
@@ -88,7 +88,7 @@ impl TerminalPanel {
     fn draw_top_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("⚙").on_hover_text("Settings").clicked() {
+                if ui.button(icons::regular::GEAR).on_hover_text("Settings").clicked() {
                     self.settings_open = true;
                     self.settings_text = self.history_length.to_string();
                 }

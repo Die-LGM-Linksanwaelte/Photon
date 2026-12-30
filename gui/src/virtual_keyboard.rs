@@ -5,6 +5,7 @@
 //! whichever widget currently has focus (Terminal, Connection dialog, Universe search, etc.).
 
 use eframe::egui::{self, Id, Order, Rounding, Vec2};
+use crate::icons;
 
 /// The kind of input expected by a focused text field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -261,7 +262,7 @@ impl VirtualKeyboard {
                     let profile_before_selection = self.profile;
                     egui::ComboBox::from_id_source("virtual_keyboard_profile")
                         .width(combo_width)
-                        .selected_text(format!("⌨ {}", self.profile.label()))
+                        .selected_text(format!("{} {}", icons::regular::KEYBOARD, self.profile.label()))
                         .show_ui(ui, |ui| {
                             for profile in [
                                 KeyboardProfile::Standard,
@@ -371,7 +372,7 @@ impl VirtualKeyboard {
         // Row 4: Bottom letter row with Shift, common symbols, Backspace
         let row4 = ["y", "x", "c", "v", "b", "n", "m", "@", "-", "_"];
         ui.horizontal(|ui| {
-            let shift_btn = egui::Button::new("⇧").selected(self.shift);
+            let shift_btn = egui::Button::new(icons::regular::ARROW_FAT_UP).selected(self.shift);
             if ui.add_sized(Vec2::new(38.0, 34.0), shift_btn).clicked() {
                 self.shift = !self.shift;
             }
@@ -388,7 +389,7 @@ impl VirtualKeyboard {
             }
 
             if ui
-                .add_sized(Vec2::new(42.0, 34.0), egui::Button::new("⌫"))
+                .add_sized(Vec2::new(42.0, 34.0), egui::Button::new(icons::regular::BACKSPACE))
                 .clicked()
             {
                 push_key(events, egui::Key::Backspace);
@@ -406,25 +407,25 @@ impl VirtualKeyboard {
 
             // Arrow Keys
             if ui
-                .add_sized(Vec2::new(30.0, 34.0), egui::Button::new("⬅"))
+                .add_sized(Vec2::new(30.0, 34.0), egui::Button::new(icons::regular::ARROW_LEFT))
                 .clicked()
             {
                 push_key(events, egui::Key::ArrowLeft);
             }
             if ui
-                .add_sized(Vec2::new(30.0, 34.0), egui::Button::new("➡"))
+                .add_sized(Vec2::new(30.0, 34.0), egui::Button::new(icons::regular::ARROW_RIGHT))
                 .clicked()
             {
                 push_key(events, egui::Key::ArrowRight);
             }
             if ui
-                .add_sized(Vec2::new(30.0, 34.0), egui::Button::new("⬆"))
+                .add_sized(Vec2::new(30.0, 34.0), egui::Button::new(icons::regular::ARROW_UP))
                 .clicked()
             {
                 push_key(events, egui::Key::ArrowUp);
             }
             if ui
-                .add_sized(Vec2::new(30.0, 34.0), egui::Button::new("⬇"))
+                .add_sized(Vec2::new(30.0, 34.0), egui::Button::new(icons::regular::ARROW_DOWN))
                 .clicked()
             {
                 push_key(events, egui::Key::ArrowDown);
@@ -432,7 +433,7 @@ impl VirtualKeyboard {
 
             // Spacebar
             if ui
-                .add_sized(Vec2::new(100.0, 34.0), egui::Button::new("Leertaste"))
+                .add_sized(Vec2::new(100.0, 34.0), egui::Button::new("Space"))
                 .clicked()
             {
                 push_text(events, " ");
@@ -440,7 +441,7 @@ impl VirtualKeyboard {
 
             // Enter
             if ui
-                .add_sized(Vec2::new(54.0, 34.0), egui::Button::new("↵ Enter"))
+                .add_sized(Vec2::new(54.0, 34.0), egui::Button::new(format!("{} Enter", icons::regular::ARROW_ELBOW_DOWN_LEFT)))
                 .clicked()
             {
                 push_key(events, egui::Key::Enter);
@@ -448,7 +449,7 @@ impl VirtualKeyboard {
 
             // Done
             if ui
-                .add_sized(Vec2::new(38.0, 34.0), egui::Button::new("✓"))
+                .add_sized(Vec2::new(38.0, 34.0), egui::Button::new(icons::regular::CHECK))
                 .clicked()
             {
                 *close_requested = true;
@@ -504,7 +505,7 @@ impl VirtualKeyboard {
             }
 
             if ui
-                .add_sized(Vec2::new(42.0, 34.0), egui::Button::new("⌫"))
+                .add_sized(Vec2::new(42.0, 34.0), egui::Button::new(icons::regular::BACKSPACE))
                 .clicked()
             {
                 push_key(events, egui::Key::Backspace);
@@ -522,25 +523,25 @@ impl VirtualKeyboard {
 
             // Arrow Keys
             if ui
-                .add_sized(Vec2::new(30.0, 34.0), egui::Button::new("⬅"))
+                .add_sized(Vec2::new(30.0, 34.0), egui::Button::new(icons::regular::ARROW_LEFT))
                 .clicked()
             {
                 push_key(events, egui::Key::ArrowLeft);
             }
             if ui
-                .add_sized(Vec2::new(30.0, 34.0), egui::Button::new("➡"))
+                .add_sized(Vec2::new(30.0, 34.0), egui::Button::new(icons::regular::ARROW_RIGHT))
                 .clicked()
             {
                 push_key(events, egui::Key::ArrowRight);
             }
             if ui
-                .add_sized(Vec2::new(30.0, 34.0), egui::Button::new("⬆"))
+                .add_sized(Vec2::new(30.0, 34.0), egui::Button::new(icons::regular::ARROW_UP))
                 .clicked()
             {
                 push_key(events, egui::Key::ArrowUp);
             }
             if ui
-                .add_sized(Vec2::new(30.0, 34.0), egui::Button::new("⬇"))
+                .add_sized(Vec2::new(30.0, 34.0), egui::Button::new(icons::regular::ARROW_DOWN))
                 .clicked()
             {
                 push_key(events, egui::Key::ArrowDown);
@@ -548,7 +549,7 @@ impl VirtualKeyboard {
 
             // Spacebar
             if ui
-                .add_sized(Vec2::new(100.0, 34.0), egui::Button::new("Leertaste"))
+                .add_sized(Vec2::new(100.0, 34.0), egui::Button::new("Space"))
                 .clicked()
             {
                 push_text(events, " ");
@@ -556,7 +557,7 @@ impl VirtualKeyboard {
 
             // Enter
             if ui
-                .add_sized(Vec2::new(54.0, 34.0), egui::Button::new("↵ Enter"))
+                .add_sized(Vec2::new(54.0, 34.0), egui::Button::new(format!("{} Enter", icons::regular::ARROW_ELBOW_DOWN_LEFT)))
                 .clicked()
             {
                 push_key(events, egui::Key::Enter);
@@ -564,7 +565,7 @@ impl VirtualKeyboard {
 
             // Done
             if ui
-                .add_sized(Vec2::new(38.0, 34.0), egui::Button::new("✓"))
+                .add_sized(Vec2::new(38.0, 34.0), egui::Button::new(icons::regular::CHECK))
                 .clicked()
             {
                 *close_requested = true;
@@ -625,7 +626,7 @@ impl VirtualKeyboard {
                 if ui
                     .add_sized(
                         tall_key_size,
-                        egui::Button::new(egui::RichText::new("Enter").size(12.0)),
+                        egui::Button::new(egui::RichText::new(format!("{} Enter", icons::regular::ARROW_ELBOW_DOWN_LEFT)).size(12.0)),
                     )
                     .on_hover_text("Enter")
                     .clicked()
@@ -661,28 +662,28 @@ impl VirtualKeyboard {
         });
 
         ui.horizontal(|ui| {
-            if ui.button("⌫ Löschen").clicked() {
+            if ui.button(format!("{} del", icons::regular::BACKSPACE)).clicked() {
                 push_key(events, egui::Key::Backspace);
             }
-            if ui.button("Leertaste").clicked() {
+            if ui.button("Space").clicked() {
                 push_text(events, " ");
             }
-            if ui.button("⬅").clicked() {
+            if ui.button(icons::regular::ARROW_LEFT).clicked() {
                 push_key(events, egui::Key::ArrowLeft);
             }
-            if ui.button("➡").clicked() {
+            if ui.button(icons::regular::ARROW_RIGHT).clicked() {
                 push_key(events, egui::Key::ArrowRight);
             }
-            if ui.button("⬆ Verlauf").clicked() {
+            if ui.button(format!("{} history", icons::regular::ARROW_UP)).clicked() {
                 push_key(events, egui::Key::ArrowUp);
             }
-            if ui.button("⬇ Verlauf").clicked() {
+            if ui.button(format!("{} history", icons::regular::ARROW_DOWN)).clicked() {
                 push_key(events, egui::Key::ArrowDown);
             }
-            if ui.button("↵ Enter").clicked() {
+            if ui.button(format!("{} Enter", icons::regular::ARROW_ELBOW_DOWN_LEFT)).clicked() {
                 push_key(events, egui::Key::Enter);
             }
-            if ui.button("✓").clicked() {
+            if ui.button(icons::regular::CHECK).clicked() {
                 *close_requested = true;
             }
         });

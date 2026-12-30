@@ -9,6 +9,7 @@ use crate::virtual_keyboard::{register_keyboard_profile, KeyboardProfile};
 use common::networking::messages::UserRole::Programmer;
 use eframe::egui;
 use std::path::{Path, PathBuf};
+use crate::icons;
 
 /// Mode indicating the primary purpose of the layout manager modal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -299,7 +300,7 @@ impl LayoutManagerWindow {
     /// Renders the top toolbar containing folder creation controls and current target directory indicator.
     fn render_toolbar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            if ui.button("📁+ New Folder").clicked() {
+            if ui.button(format!("{} New Folder", icons::regular::FOLDER_PLUS)).clicked() {
                 self.creating_folder = true;
                 self.new_folder_name.clear();
             }
@@ -314,7 +315,7 @@ impl LayoutManagerWindow {
             };
 
             let is_root_selected = self.selected_item.as_ref() == Some(&self.base_dir);
-            let root_btn = egui::Button::new(format!("📁 Target: {}", display_dir))
+            let root_btn = egui::Button::new(format!("{} Target: {}", icons::regular::FOLDER, display_dir))
                 .selected(is_root_selected)
                 .frame(false);
             let root_response = ui.add(root_btn);
@@ -402,7 +403,7 @@ impl LayoutManagerWindow {
                     let mut cancel = false;
 
                     ui.horizontal(|ui| {
-                        ui.label("📁");
+                        ui.label(format!("{} ", icons::regular::FOLDER));
                         let response = ui.add(
                             egui::TextEdit::singleline(&mut self.rename_buffer)
                                 .desired_width(150.0),
@@ -433,7 +434,7 @@ impl LayoutManagerWindow {
                         false,
                     )
                     .show_header(ui, |ui| {
-                        let folder_btn = egui::Button::new(format!("📁 {}", folder_name))
+                        let folder_btn = egui::Button::new(format!("{} {}", icons::regular::FOLDER, folder_name))
                             .selected(is_selected)
                             .sense(egui::Sense::click_and_drag())
                             .frame(false);
@@ -474,17 +475,17 @@ impl LayoutManagerWindow {
                         }
 
                         label.context_menu(|ui| {
-                            if ui.button("📁+ New Subfolder").clicked() {
+                            if ui.button(format!("{}+ New Subfolder", icons::regular::FOLDER_PLUS)).clicked() {
                                 self.selected_item = Some(path.clone());
                                 self.creating_folder = true;
                                 self.new_folder_name.clear();
                                 ui.close_menu();
                             }
-                            if ui.button("✏ Rename (F2)").clicked() {
+                            if ui.button(format!("{} Rename (F2)", icons::regular::PENCIL)).clicked() {
                                 self.start_rename(path.clone());
                                 ui.close_menu();
                             }
-                            if ui.button("🗑 Delete Folder").clicked() {
+                            if ui.button(format!("{} Delete Folder", icons::regular::TRASH)).clicked() {
                                 let _ = std::fs::remove_dir_all(&path);
                                 if self.selected_item.as_ref() == Some(&path) {
                                     self.selected_item = None;
@@ -506,7 +507,7 @@ impl LayoutManagerWindow {
                     let mut cancel = false;
 
                     ui.horizontal(|ui| {
-                        ui.label("📄");
+                        ui.label(format!("{} ", icons::regular::FILE));
                         let response = ui.add(
                             egui::TextEdit::singleline(&mut self.rename_buffer)
                                 .desired_width(150.0),
@@ -568,14 +569,14 @@ impl LayoutManagerWindow {
                     }
 
                     response.context_menu(|ui| {
-                        if ui.button("Load Layout").clicked() {
+                        if ui.button(format!("{} Load Layout", icons::regular::FILE_ARROW_UP)).clicked() {
                             send_ui_event(UiEvent::LoadGuiLayout { path: path.clone() });
                             self.is_open = false;
                             ui.close_menu();
                         }
 
                         let rename_btn =
-                            ui.add_enabled(!is_default, egui::Button::new("✏ Rename (F2)"));
+                            ui.add_enabled(!is_default, egui::Button::new(format!("{} Rename (F2)", icons::regular::PENCIL)));
                         if is_default {
                             rename_btn.on_hover_text("Default layout cannot be renamed!");
                         } else if rename_btn.clicked() {
@@ -583,7 +584,7 @@ impl LayoutManagerWindow {
                             ui.close_menu();
                         }
 
-                        let delete_btn = ui.add_enabled(!is_default, egui::Button::new("🗑 Delete"));
+                        let delete_btn = ui.add_enabled(!is_default, egui::Button::new(format!("{} Delete", icons::regular::TRASH)));
                         if is_default {
                             delete_btn.on_hover_text("Default layout cannot be deleted!");
                         } else if delete_btn.clicked() {
@@ -607,7 +608,7 @@ impl LayoutManagerWindow {
                 let text_edit = ui.text_edit_singleline(&mut self.input_name);
                 register_keyboard_profile(ui.ctx(), &text_edit, KeyboardProfile::Standard);
                 let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if (ui.button("💾 Save").clicked() || (text_edit.lost_focus() && enter))
+                if (ui.button(format!("{} Save", icons::regular::FLOPPY_DISK)).clicked() || (text_edit.lost_focus() && enter))
                     && !self.input_name.trim().is_empty()
                 {
                     self.attempt_save();
@@ -652,7 +653,7 @@ impl LayoutManagerWindow {
 
                 // Delete button
                 let can_delete = !is_default && !is_base;
-                let delete_btn = ui.add_enabled(can_delete, egui::Button::new("🗑 Delete"));
+                let delete_btn = ui.add_enabled(can_delete, egui::Button::new(format!("{} Delete", icons::regular::TRASH)));
                 if is_default {
                     delete_btn.on_hover_text("The default layout cannot be deleted!");
                 } else if is_base {
@@ -668,7 +669,7 @@ impl LayoutManagerWindow {
 
                 // Rename button
                 let can_rename = !is_default && !is_base;
-                let rename_btn = ui.add_enabled(can_rename, egui::Button::new("✏ Rename (F2)"));
+                let rename_btn = ui.add_enabled(can_rename, egui::Button::new(format!("{} Rename (F2)", icons::regular::PENCIL)));
                 if is_default {
                     rename_btn.on_hover_text("The default layout cannot be renamed!");
                 } else if is_base {
@@ -696,9 +697,9 @@ impl LayoutManagerWindow {
             .to_string();
 
         let title = if is_default {
-            "⚠️ Warning: Overwriting Default Layout"
+            format!("{} Warning: Overwriting Default Layout", icons::regular::WARNING)
         } else {
-            "Overwrite Layout File?"
+            format!("{} Overwrite Layout File?", icons::regular::WARNING)
         };
 
         egui::Window::new(title)
@@ -709,7 +710,7 @@ impl LayoutManagerWindow {
             .show(ctx, |ui| {
                 if is_default {
                     ui.label(
-                        egui::RichText::new("⚠️ CAUTION: OVERWRITING DEFAULT LAYOUT!")
+                        egui::RichText::new(format!("{} ⚠️ CAUTION: OVERWRITING DEFAULT LAYOUT!", icons::regular::WARNING))
                             .color(egui::Color32::YELLOW)
                             .strong(),
                     );
@@ -719,7 +720,7 @@ impl LayoutManagerWindow {
                     ui.add_space(5.0);
                     ui.label("Are you sure you want to proceed?");
                 } else {
-                    ui.label(format!("A layout named '{}' already exists.", file_stem));
+                    ui.label(format!("{} A layout named '{}' already exists.", icons::regular::WARNING, file_stem));
                     ui.label("Do you want to overwrite it?");
                 }
 
@@ -742,7 +743,7 @@ impl LayoutManagerWindow {
     /// Explicit root row at top of tree view allowing drops directly into the root folder.
     fn render_root_row(&mut self, ui: &mut egui::Ui) {
         let is_root_selected = self.selected_item.as_ref() == Some(&self.base_dir);
-        let root_btn = egui::Button::new("📁 /                  ")
+        let root_btn = egui::Button::new(format!("{} /                  ", icons::regular::FOLDER))
             .selected(is_root_selected)
             .sense(egui::Sense::click_and_drag())
             .frame(false);
@@ -828,7 +829,7 @@ impl LayoutManagerWindow {
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("item");
-        let icon = if dragged.is_dir() { "📁" } else { "📄" };
+        let icon = if dragged.is_dir() { icons::regular::FOLDER } else { icons::regular::FILE };
 
         egui::Area::new(egui::Id::new("dnd_floating_preview"))
             .order(egui::Order::Tooltip)
@@ -849,7 +850,7 @@ impl LayoutManagerWindow {
                         ui.horizontal(|ui| {
                             ui.label(format!("{} {}", icon, dragged_name));
                             ui.label(
-                                egui::RichText::new(format!("➔ 📁 {}", target_name))
+                                egui::RichText::new(format!("➔ {} {}", icons::regular::FOLDER, target_name))
                                     .color(egui::Color32::LIGHT_GREEN)
                                     .strong(),
                             );

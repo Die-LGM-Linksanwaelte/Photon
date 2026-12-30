@@ -7,6 +7,7 @@
 use crate::controller::{send_ui_event, UiEvent};
 use crate::virtual_keyboard::{register_keyboard_profile, KeyboardProfile};
 use eframe::egui;
+use crate::icons;
 
 /// Width and height, in points, of one ViewBar grid cell.
 pub const CELL_SIZE: f32 = 48.0;
@@ -180,18 +181,18 @@ impl ViewBarPanel {
                 if !slot.is_empty {
                     ui.label(egui::RichText::new(format!("Slot {:02}: {}", i + 1, slot.name)).strong());
                     ui.separator();
-                    if ui.button("✏  Rename").clicked() {
+                    if ui.button(format!("{}  Rename", icons::regular::PENCIL)).clicked() {
                         action = Some(SlotAction::StartRename(i, slot.name.clone()));
                         ui.close_menu();
                     }
-                    if ui.button("🗑  Clear").clicked() {
+                    if ui.button(format!("{}  Clear", icons::regular::TRASH)).clicked() {
                         action = Some(SlotAction::Clear(i));
                         ui.close_menu();
                     }
                 } else {
                     ui.label(egui::RichText::new(format!("Slot {:02} (Leer)", i + 1)).weak());
                     ui.separator();
-                    if ui.button("＋ Add new").clicked() {
+                    if ui.button(format!("{} Add new", icons::regular::PLUS)).clicked() {
                         action = Some(SlotAction::Switch(i));
                         ui.close_menu();
                     }

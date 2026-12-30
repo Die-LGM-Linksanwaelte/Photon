@@ -33,6 +33,7 @@ pub mod controller;
 pub mod network;
 pub mod panels;
 pub mod virtual_keyboard;
+pub mod icons;
 /// Submodule containing modal and standalone GUI windows (e.g. Layout Manager).
 pub mod windows;
 
@@ -218,6 +219,8 @@ impl Gui {
     /// # Arguments
     /// * `ctx` - The `egui::Context` reference for UI repaint signals.
     pub fn new(ctx: egui::Context) -> Self {
+        icons::setup(&ctx);
+
         let (dmx_sender, dmx_receiver) = mpsc::channel();
 
         let (ui_event_sender, ui_event_receiver) = mpsc::channel();
@@ -397,7 +400,7 @@ impl Gui {
 
                     ui.separator();
 
-                    ui.menu_button("Layout Mode", |ui| {
+                    ui.menu_button(format!("{} Layout Mode", icons::regular::LAYOUT), |ui| {
                         if ui.radio(self.gui_mode == GuiMode::Classic, "Classic (Tabs & Dock)").clicked() {
                             self.gui_mode = GuiMode::Classic;
                             ui.close_menu();
@@ -410,22 +413,22 @@ impl Gui {
 
                     ui.separator();
 
-                    if ui.button("Save window layout").clicked() {
+                    if ui.button(format!("{} Save window layout", icons::regular::FLOPPY_DISK)).clicked() {
                         send_ui_event(UiEvent::SaveGuiLayout {
                             path: self.window_layout.clone(),
                             user_role: self.role.clone(),
                         });
                         ui.close_menu();
                     }
-                    if ui.button("Save window layout as...").clicked() {
+                    if ui.button(format!("{} Save window layout as...", icons::regular::FILE_ARROW_DOWN)).clicked() {
                         self.layout_manager.open_save_as();
                         ui.close_menu();
                     }
-                    if ui.button("Load layout").clicked() {
+                    if ui.button(format!("{} Load window layout", icons::regular::FILE_ARROW_UP)).clicked() {
                         self.layout_manager.open_load();
                         ui.close_menu();
                     }
-                    if ui.button("Reset window layout").clicked() {
+                    if ui.button(format!("{} Reset window layout", icons::regular::ARROW_COUNTER_CLOCKWISE)).clicked() {
                         send_ui_event(UiEvent::ResetGuiLayout);
                         ui.close_menu();
                     }
@@ -825,7 +828,7 @@ impl Gui {
                     session_state: SessionState::LoggedIn,
                 } = self.connection_state
                 {
-                    format!("{} | {}", self.username, self.role.to_string())
+                    format!("{} {} | {}", icons::regular::USER, self.username, self.role.to_string())
                 } else {
                     "Logged out".to_string()
                 };
@@ -886,7 +889,7 @@ impl Gui {
                     |ui| {
                         ui.set_min_width(150.0);
 
-                        if ui.button("Connection Settings").clicked() {
+                        if ui.button(format!("{} Connection Settings", icons::regular::LINK)).clicked() {
                             self.show_connection_settings = true;
                             ui.memory_mut(|mem| mem.close_popup());
                         }
@@ -894,7 +897,7 @@ impl Gui {
                         if ui
                             .add_enabled(
                                 matches!(self.connection_state, Connected { .. }),
-                                egui::Button::new("Session Settings"),
+                                egui::Button::new(format!("{} Session Settings", icons::regular::GEAR)),
                             )
                             .clicked()
                         {
@@ -913,7 +916,7 @@ impl Gui {
                                         session_state: SessionState::LoggedIn
                                     }
                                 ),
-                                egui::Button::new("Logout"),
+                                egui::Button::new(format!("{} Logout", icons::regular::SIGN_OUT)),
                             )
                             .clicked()
                         {
@@ -927,7 +930,7 @@ impl Gui {
                         if ui
                             .add_enabled(
                                 !matches!(self.connection_state, ConnectionState::Disconnected),
-                                egui::Button::new("Disconnect"),
+                                egui::Button::new(format!("{} Disconnect", icons::regular::LINK_BREAK)),
                             )
                             .clicked()
                         {
@@ -947,10 +950,10 @@ impl Gui {
                             networking::messages::get_protocol_version().1
                         ));
                         if self.virtual_keyboard.is_open() {
-                            if ui.small_button("⌨ Keyboard schließen").clicked() {
+                            if ui.small_button(format!("{} Keyboard schließen", icons::regular::KEYBOARD)).clicked() {
                                 self.virtual_keyboard.close();
                             }
-                        } else if ui.small_button("⌨ Keyboard").clicked() {
+                        } else if ui.small_button(format!("{} Keyboard", icons::regular::KEYBOARD)).clicked() {
                             self.virtual_keyboard.open(ctx.memory(|mem| mem.focused()));
                         }
                     });

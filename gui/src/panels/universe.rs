@@ -10,6 +10,7 @@ use common::networking::subscription_objects::{
     DMXConfigForClientState, DMXConfigurationForClient,
 };
 use eframe::egui;
+use crate::icons;
 
 /// UI Panel representing a single DMX universe view in the docking interface.
 ///
@@ -77,7 +78,7 @@ impl UniversePanel {
                     }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("⚙").on_hover_text("Settings").clicked() {
+                    if ui.button(format!("{}", icons::regular::GEAR)).on_hover_text("Settings").clicked() {
                         self.settings_open = true;
                     }
                 });
@@ -102,7 +103,7 @@ impl UniversePanel {
                 .resizable([false, false])
                 .pivot(egui::Align2::CENTER_CENTER)
                 .show(ui.ctx(), |ui| {
-                    egui::Grid::new(format!("seetings_grid_{}", self.tab_id))
+                    egui::Grid::new(format!("settings_grid_{}", self.tab_id))
                         .num_columns(2)
                         .show(ui, |ui| {
                             if ui

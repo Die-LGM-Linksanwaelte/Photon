@@ -16,7 +16,9 @@ jobs:
     name: Check version
     if: >-
       ${{ github.event.pull_request.merged
-      && contains(join(github.event.pull_request.labels.*.name, ' '), 'release:') }}
+      && (contains(github.event.pull_request.labels.*.name, 'release:patch')
+      || contains(github.event.pull_request.labels.*.name, 'release:minor')
+      || contains(github.event.pull_request.labels.*.name, 'release:major')) }}
     runs-on: ubuntu-latest
     permissions:
       actions: read

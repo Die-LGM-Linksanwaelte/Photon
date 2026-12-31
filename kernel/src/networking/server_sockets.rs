@@ -1,4 +1,5 @@
-use std::io::{Read, Write};
+use std::io;
+use std::io::{ErrorKind, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::thread;
 use std::sync::atomic::Ordering;
@@ -12,6 +13,7 @@ use common::networking::messages::{HandshakeRequest, HandshakeResponse, SessionI
 use common::networking::messages::TcpServerMessage::{CommandOutput, ImplicitCommandOutput, LogoutOk};
 use common::networking::subscription_objects::UpdateMode;
 use crate::networking::connection_engine::{ClientSession, ConnectionID, NEXT_CONNECTION_ID, SERVER_STATE};
+use crate::networking::message_reader::{read_message, MAX_MESSAGE_SIZE_LOGGED_IN, MAX_MESSAGE_SIZE_LOGGED_OUT};
 use crate::networking::subscriptions::add_subscription;
 use crate::cli::run_command;
 use crate::cli::execute_implicit_cli_action;
@@ -119,23 +121,8 @@ enum HandshakeError {
 ///
 /// * `stream` - A mutable reference to the client's `TcpStream`.
 fn check_version_compatibility(stream: &mut TcpStream) -> Result<(), HandshakeError> {
-    let mut len_buffer = [0u8; 4];
-    let mut buffer = match stream.read_exact(&mut len_buffer) {
-        Ok(_) => {
-            let msg_len = u32::from_be_bytes(len_buffer) as usize;
-            vec![0u8; msg_len]
-        },
-        Err(e) => {
-            return Err(HandshakeError::InvalidData(format!("Len-Read Error: {}", e)));
-        }
-    };
-
-    let bytes = match stream.read_exact(&mut buffer) {
-        Err(e) => {
-            return Err(HandshakeError::InvalidData(format!("Read Error: {}", e)));
-        }
-        Ok(_) => buffer
-    };
+    let bytes = read_message(stream, MAX_MESSAGE_SIZE_LOGGED_OUT)
+        .map_err(|e| HandshakeError::InvalidData(format!("Read Error: {}", e)))?;
 
     match bincode::deserialize::<HandshakeRequest>(&bytes) {
         Ok(request) => {
@@ -187,40 +174,26 @@ fn check_version_compatibility(stream: &mut TcpStream) -> Result<(), HandshakeEr
 /// * `connection_id` - The unique identifier of this connection.
 /// * `tx_channel`    - The message sender channel used to push asynchronous server responses to the tcp writer thread.
 fn read_thread(stream: &mut TcpStream, connection_id: ConnectionID, tx_channel: &Sender<TcpServerMessage>) {
-    let mut len_buffer = [0u8; 4];
     let mut token: Option<SessionID> = None;
 
     loop {
-        let mut buffer = match stream.read_exact(&mut len_buffer) {
-            Ok(_) => {
-                let msg_len = u32::from_be_bytes(len_buffer) as usize;
-                vec![0u8; msg_len]
-            },
+        let max_size = if token.is_some() { MAX_MESSAGE_SIZE_LOGGED_IN } else { MAX_MESSAGE_SIZE_LOGGED_OUT };
+
+        let bytes = match read_message(stream, max_size) {
+            Ok(bytes) => bytes,
             Err(e) => {
-                if e.kind() == std::io::ErrorKind::UnexpectedEof {
-                    if token.is_none() {
-                        r_log!(SuccessEvent,"[Conn {}] Client disconnected successfully", connection_id);
-                    } else {
-                        r_log!(Error, "[Conn {}] Client disconnected without logging out. Session is still active",
-                            connection_id
-                        );
-                    }
-                } else {
-                    r_log!(Error, "[Conn {}] Length of read-stream-error: {}", connection_id, e);
-                }
+                handle_read_error(e, connection_id, token.is_some(), tx_channel);
                 break;
             }
         };
 
-        let bytes = match stream.read_exact(&mut buffer) {
+        let msg = match bincode::deserialize::<TcpClientMessage>(&bytes) {
+            Ok(msg) => msg,
             Err(e) => {
-                r_log!(Error,"[Conn {}] Connection error : {}", connection_id, e);
-                break;
+                r_log!(Error, "[Conn {}] Ignoring invalid message: {}", connection_id, e);
+                continue;
             }
-            Ok(_) => buffer
         };
-
-        let msg = bincode::deserialize::<TcpClientMessage>(&bytes).unwrap();
         r_debug_log!(Info,"[Conn {}] Received Enum: {:?}", connection_id, msg);
 
         token = update_login_status(&msg, token, &tx_channel, connection_id);
@@ -272,6 +245,43 @@ fn read_thread(stream: &mut TcpStream, connection_id: ConnectionID, tx_channel: 
         };
     }
     r_debug_log!(Info,"The Read-Thread  {} is dead! Long live the Read-Thread!", connection_id);
+}
+
+/// Logs why no further message could be read, and kicks the client if it sent a too large message.
+///
+/// # Arguments
+///
+/// * `error`         - The error that occurred while reading.
+/// * `connection_id` - The unique identifier of this connection.
+/// * `is_logged_in`  - Whether the client is currently logged in.
+/// * `tx_channel`    - The message sender channel of this connection.
+fn handle_read_error(
+    error: io::Error, connection_id: ConnectionID, is_logged_in: bool, tx_channel: &Sender<TcpServerMessage>
+) {
+    match error.kind() {
+        ErrorKind::UnexpectedEof if is_logged_in => {
+            r_log!(Error, "[Conn {}] Client disconnected without logging out. Session is still active", connection_id);
+        }
+        ErrorKind::UnexpectedEof => {
+            r_log!(SuccessEvent, "[Conn {}] Client disconnected successfully", connection_id);
+        }
+        ErrorKind::InvalidData => kick_client(error.to_string(), connection_id, tx_channel),
+        _ => {
+            r_log!(Error, "[Conn {}] Connection error: {}", connection_id, error);
+        }
+    }
+}
+
+/// Tells the client why it gets kicked. The write thread closes the connection afterwards.
+///
+/// # Arguments
+///
+/// * `reason`        - The reason shown to the client.
+/// * `connection_id` - The unique identifier of this connection.
+/// * `tx_channel`    - The message sender channel of this connection.
+fn kick_client(reason: String, connection_id: ConnectionID, tx_channel: &Sender<TcpServerMessage>) {
+    r_log!(Error, "[Conn {}] Kicking client: {}", connection_id, reason);
+    let _ = tx_channel.send(TcpServerMessage::Kicked { reason });
 }
 
 /// Manages outgoing data serialization and transmission to the client on a dedicated background thread.
@@ -490,5 +500,81 @@ fn handle_messages(msg: TcpClientMessage, connection_id: ConnectionID, token: Se
             r_log!(Info, "[Conn {}] User dropped resource edit lock", connection_id);
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use common::networking::messages::{get_protocol_version, UserRole};
+    use serde::Serialize;
+    use serde::de::DeserializeOwned;
+
+    fn send(stream: &mut TcpStream, message: &impl Serialize) {
+        send_bytes(stream, &bincode::serialize(message).unwrap());
+    }
+
+    fn send_bytes(stream: &mut TcpStream, bytes: &[u8]) {
+        stream.write_all(&(bytes.len() as u32).to_be_bytes()).unwrap();
+        stream.write_all(bytes).unwrap();
+    }
+
+    fn receive<T: DeserializeOwned>(stream: &mut TcpStream) -> T {
+        bincode::deserialize(&read_message(stream, MAX_MESSAGE_SIZE_LOGGED_IN).unwrap()).unwrap()
+    }
+
+    /// Starts the handling of a single client and completes its handshake
+    fn connect() -> TcpStream {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        thread::spawn(move || handle_client(server, NEXT_CONNECTION_ID.fetch_add(1, Ordering::Relaxed)));
+
+        let (protocol_hash, client_version) = get_protocol_version();
+        send(&mut client, &HandshakeRequest { magic_string: "PHOTON".into(), protocol_hash, client_version });
+        assert!(matches!(receive(&mut client), HandshakeResponse::Ok));
+        client
+    }
+
+    fn login(client: &mut TcpStream) {
+        send(client, &TcpClientMessage::Login {
+            password: String::new(), user_name: "test".into(), user_role: UserRole::Programmer
+        });
+        assert!(matches!(receive(client), TcpServerMessage::LoginOk { .. }));
+    }
+
+    fn assert_kicked(client: &mut TcpStream, expected_reason: &str) {
+        match receive(client) {
+            TcpServerMessage::Kicked { reason } => assert!(reason.contains(expected_reason), "{reason}"),
+            other => panic!("Expected Kicked, got {other:?}"),
+        }
+        assert_eq!(read_message(client, 1).unwrap_err().kind(), ErrorKind::UnexpectedEof);
+    }
+
+    #[test]
+    fn invalid_messages_are_ignored() {
+        let mut client = connect();
+        send_bytes(&mut client, &[255; 8]);
+        login(&mut client);
+
+        send_bytes(&mut client, &[255; 8]);
+        send(&mut client, &TcpClientMessage::ExecuteCommand { command: "help".into(), response_id: 7 });
+        assert!(matches!(receive(&mut client), CommandOutput { response_id: 7, .. }));
+    }
+
+    #[test]
+    fn large_messages_are_only_allowed_after_the_login() {
+        let large_message = TcpClientMessage::ExecuteCommand { command: "x".repeat(10_000), response_id: 7 };
+        let announced_len = (bincode::serialized_size(&large_message).unwrap() as u32).to_be_bytes();
+
+        let mut client = connect();
+        client.write_all(&announced_len).unwrap();
+        assert_kicked(&mut client, "exceeds the limit");
+
+        let mut client = connect();
+        login(&mut client);
+        send(&mut client, &large_message);
+        assert!(matches!(receive(&mut client), CommandOutput { response_id: 7, .. }));
     }
 }

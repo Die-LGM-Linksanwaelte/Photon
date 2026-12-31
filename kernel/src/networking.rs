@@ -15,7 +15,9 @@
 //! * [`server_socket`] - Binds the network socket, orchestrates individual client worker threads,
 //!   and splits streams into independent, asynchronous read and write loops to handle client RPCs,
 //!   CLI commands, and real-time state synchronization.
+//! * [`message_reader`] - Reads single length-prefixed messages and limits their size.
 mod connection_engine;
+mod message_reader;
 mod server_sockets;
 mod subscriptions;
 

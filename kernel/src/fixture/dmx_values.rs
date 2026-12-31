@@ -4,6 +4,29 @@ use common::attribute_value::{AttributeValue, FunctionValue};
 use common::feature_catalog::ChannelKey;
 use crate::fixture::fixture_type::{Channel, FixtureType, Function};
 
+/// The value of a channel together with the function it belongs to
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ResolvedValue {
+    pub value: u32,
+    /// Index of the function. `None` if the channel has no functions.
+    pub function: Option<usize>,
+}
+
+/// All values of a channel
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ResolvedChannel {
+    /// The default that is valid in the current mode
+    pub default: ResolvedValue,
+    /// The value that was chosen by the user, if it is usable
+    pub set: Option<ResolvedValue>,
+}
+
+impl ResolvedChannel {
+    fn current(&self) -> ResolvedValue {
+        self.set.unwrap_or(self.default)
+    }
+}
+
 impl FixtureType {
     /// Calculates the DMX values of all channels, in the same order and in the resolution of each channel. Relations are
     /// not included.
@@ -15,7 +38,12 @@ impl FixtureType {
     ///
     /// * `set_values` - The values that were chosen by the user
     pub fn dmx_values(&self, set_values: &HashMap<ChannelKey, FunctionValue>) -> Vec<u32> {
-        let mut resolver = ValueResolver { fixture_type: self, set_values, values: vec![None; self.channels.len()] };
+        self.resolve_values(set_values).iter().map(|channel| channel.current().value).collect()
+    }
+
+    /// Like [`FixtureType::dmx_values`], but with the functions, and with the defaults of channels that are set.
+    pub fn resolve_values(&self, set_values: &HashMap<ChannelKey, FunctionValue>) -> Vec<ResolvedChannel> {
+        let mut resolver = ValueResolver { fixture_type: self, set_values, channels: vec![None; self.channels.len()] };
 
         (0..self.channels.len()).map(|channel| resolver.resolve(channel)).collect()
     }
@@ -44,38 +72,32 @@ impl FixtureType {
 struct ValueResolver<'a> {
     fixture_type: &'a FixtureType,
     set_values: &'a HashMap<ChannelKey, FunctionValue>,
-    /// `None` if the value isn't calculated yet
-    values: Vec<Option<u32>>,
+    /// `None` if the channel isn't calculated yet
+    channels: Vec<Option<ResolvedChannel>>,
 }
 
 impl ValueResolver<'_> {
-    fn resolve(&mut self, index: usize) -> u32 {
-        if let Some(value) = self.values[index] {
-            return value;
+    fn resolve(&mut self, index: usize) -> ResolvedChannel {
+        if let Some(resolved) = self.channels[index] {
+            return resolved;
         }
 
         let channel = &self.fixture_type.channels[index];
         // Stops the recursion if channels depend on each other
-        self.values[index] = Some(channel.initial_value());
+        let set = channel.set_value(self.set_values);
+        self.channels[index] = Some(ResolvedChannel { default: channel.initial_value(), set });
 
-        let value = self.set_value(channel).unwrap_or_else(|| self.default_value(channel));
-        self.values[index] = Some(value);
-        value
-    }
-
-    fn set_value(&self, channel: &Channel) -> Option<u32> {
-        let set_value = self.set_values.get(&ChannelKey::from(channel))?;
-        let function = channel.find_function(&set_value.function.logical_channel, &set_value.function.name)?;
-
-        channel.functions[function].to_dmx(&set_value.value)
+        let resolved = ResolvedChannel { default: self.default_value(channel), set };
+        self.channels[index] = Some(resolved);
+        resolved
     }
 
     /// The default of the initial function, or of the first other one if that isn't available in the current mode.
-    fn default_value(&mut self, channel: &Channel) -> u32 {
+    fn default_value(&mut self, channel: &Channel) -> ResolvedValue {
         channel.initial_function.into_iter()
             .chain(0..channel.functions.len())
             .find(|function| self.is_available(&channel.functions[*function]))
-            .map_or(channel.initial_value(), |function| channel.functions[function].default)
+            .map_or(channel.initial_value(), |function| channel.default_of(function))
     }
 
     /// Whether the mode masters allow the function, regardless of the value of its own channel
@@ -83,15 +105,28 @@ impl ValueResolver<'_> {
         let Some(condition) = &function.mode_condition else { return true };
 
         let master = &self.fixture_type.channels[condition.channel];
-        condition.dmx_range.contains(&self.resolve(condition.channel))
+        condition.dmx_range.contains(&self.resolve(condition.channel).current().value)
             && condition.function.is_none_or(|function| self.is_available(&master.functions[function]))
     }
 }
 
 impl Channel {
+    /// The value that was chosen by the user. `None` if there is none, or if it isn't usable.
+    pub fn set_value(&self, set_values: &HashMap<ChannelKey, FunctionValue>) -> Option<ResolvedValue> {
+        let set_value = set_values.get(&ChannelKey::from(self))?;
+        let function = self.find_function(&set_value.function.logical_channel, &set_value.function.name)?;
+        let value = self.functions[function].to_dmx(&set_value.value)?;
+
+        Some(ResolvedValue { value, function: Some(function) })
+    }
+
     /// The value before anything is set, regardless of the current mode.
-    fn initial_value(&self) -> u32 {
-        self.initial_function.map_or(0, |function| self.functions[function].default)
+    fn initial_value(&self) -> ResolvedValue {
+        self.initial_function.map_or(ResolvedValue { value: 0, function: None }, |function| self.default_of(function))
+    }
+
+    fn default_of(&self, function: usize) -> ResolvedValue {
+        ResolvedValue { value: self.functions[function].default, function: Some(function) }
     }
 }
 

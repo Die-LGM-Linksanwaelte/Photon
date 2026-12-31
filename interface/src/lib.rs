@@ -20,3 +20,5 @@
 //! latency by allowing the rendering engine to be hosted on remote network nodes closer to the physical rig.
 pub mod interfaces;
 mod artnet;
+#[allow(dead_code)] //TODO Remove as soon as the kernel sends a DmxPlan instead of the fixtures
+mod dmx_calculation;

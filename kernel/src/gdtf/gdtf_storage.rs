@@ -174,12 +174,16 @@ impl From<io::Error> for GdtfStorageError {
 /// Creates a small valid GDTF file with the given name.
 #[cfg(test)]
 pub(crate) fn test_gdtf(name: &str) -> Vec<u8> {
-    let description = format!(r#"<GDTF DataVersion="1.2">
+    test_gdtf_from(&format!(r#"<GDTF DataVersion="1.2">
         <FixtureType Name="{name}" Manufacturer="M" FixtureTypeID="id"><AttributeDefinitions><FeatureGroups/>
         <Attributes/></AttributeDefinitions><Geometries/><DMXModes/><Revisions>
         <Revision Text="new" Date="2026-02-01T10:00:00"/><Revision Text="old" Date="2025-01-01T10:00:00"/>
-        </Revisions></FixtureType></GDTF>"#);
+        </Revisions></FixtureType></GDTF>"#))
+}
 
+/// Packs a description.xml into a GDTF file.
+#[cfg(test)]
+pub(crate) fn test_gdtf_from(description: &str) -> Vec<u8> {
     let mut writer = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
     // Without a fixed time, the same description would result in different files
     let options = zip::write::SimpleFileOptions::default().last_modified_time(zip::DateTime::default());

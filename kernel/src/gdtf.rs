@@ -12,8 +12,10 @@
 mod gdtf_import;
 mod gdtf_info;
 mod gdtf_storage;
+#[allow(dead_code)] //TODO Remove as soon as fixtures can be created from GDTFs
+mod mode_translation;
 
 pub use gdtf_import::{gdtf_details, import_gdtf, init_storage, list_gdtfs};
 pub use gdtf_storage::GdtfStorage;
 #[cfg(test)]
-pub(crate) use gdtf_storage::test_gdtf;
+pub(crate) use gdtf_storage::{test_gdtf, test_gdtf_from};

@@ -17,6 +17,7 @@
 //! * **`gdtf`**: Describes the GDTF files stored in the kernel, for example their name, manufacturer and DMX modes.
 //! * **`logging`**: Provides a robust, thread-safe, and asynchronous logging infrastructure with customizable sinks
 //! (e.g., terminal and file output) and distinct severity levels.
+//! * **`physical_unit`**: The units of attribute values, for example degrees for Pan.
 //! * **`networking`**: Outlines the comprehensive TCP communication protocol. This includes session management,
 //! client/server message definitions, and the real-time data subscription system.
 #[macro_use]
@@ -25,4 +26,5 @@ pub mod logging;
 pub mod fixture;
 pub mod gdtf;
 pub mod networking;
+pub mod physical_unit;
 pub mod cli_actions;

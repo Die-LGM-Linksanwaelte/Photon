@@ -153,6 +153,7 @@ impl Logger {
 /// # Examples
 ///
 /// ```rust
+/// use crate::common::{r_log, logging::LogLevel};
 /// // Basic usage with a simple string
 /// r_log!(LogLevel::Info, "System initialized successfully");
 ///
@@ -161,6 +162,8 @@ impl Logger {
 /// r_log!(LogLevel::SuccessEvent, "Server listening on port {}", port);
 ///
 /// // Logging complex errors
+/// let path = "/home/user/Documents/config.cfg";
+/// let err = "No File found";
 /// r_log!(LogLevel::Error, "Failed to load configuration file at {}: {}", path, err);
 /// ```
 #[macro_export]

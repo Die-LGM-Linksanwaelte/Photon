@@ -14,7 +14,7 @@ use common::networking::messages::TcpServerMessage::{CommandOutput, ImplicitComm
 use common::networking::subscription_objects::UpdateMode;
 use crate::networking::connection_engine::{ClientSession, ConnectionID, NEXT_CONNECTION_ID, SERVER_STATE};
 use crate::networking::message_reader::{read_message, MAX_MESSAGE_SIZE_LOGGED_IN, MAX_MESSAGE_SIZE_LOGGED_OUT};
-use crate::networking::subscriptions::add_subscription;
+use crate::networking::subscriptions::{add_subscription, remove_subscription};
 use crate::cli::run_command;
 use crate::cli::execute_implicit_cli_action;
 
@@ -465,6 +465,7 @@ fn handle_messages(msg: TcpClientMessage, connection_id: ConnectionID, token: Se
         }
 
         TcpClientMessage::Unsubscribe { topic } => {
+            remove_subscription(&token, &topic);
             r_log!(Info, "[Conn {}] Client unsubscribed from {}.", connection_id, topic);
             None
         }
@@ -507,6 +508,8 @@ fn handle_messages(msg: TcpClientMessage, connection_id: ConnectionID, token: Se
 mod tests {
     use super::*;
     use common::networking::messages::{get_protocol_version, UserRole};
+    use common::networking::subscription_objects::SubscribeTopic;
+    use crate::networking::on_dmx_config_update;
     use serde::Serialize;
     use serde::de::DeserializeOwned;
 
@@ -561,6 +564,31 @@ mod tests {
         send_bytes(&mut client, &[255; 8]);
         send(&mut client, &TcpClientMessage::ExecuteCommand { command: "help".into(), response_id: 7 });
         assert!(matches!(receive(&mut client), CommandOutput { response_id: 7, .. }));
+    }
+
+    #[test]
+    fn unsubscribed_clients_get_no_updates() {
+        let mut client = connect();
+        login(&mut client);
+        let run_command = |client: &mut TcpStream| {
+            send(client, &TcpClientMessage::ExecuteCommand { command: "help".into(), response_id: 7 });
+        };
+
+        send(&mut client, &TcpClientMessage::Subscribe {
+            topic: SubscribeTopic::DMXConfiguration, update_mode: UpdateMode::OnChange
+        });
+        assert!(matches!(receive(&mut client), TcpServerMessage::TopicUpdate { .. }));
+        on_dmx_config_update(vec![]);
+        assert!(matches!(receive(&mut client), TcpServerMessage::TopicUpdate { .. }));
+
+        send(&mut client, &TcpClientMessage::Unsubscribe { topic: SubscribeTopic::DMXConfiguration });
+        // Its answer proves that the kernel has handled the message before
+        run_command(&mut client);
+        assert!(matches!(receive(&mut client), CommandOutput { .. }));
+
+        on_dmx_config_update(vec![]);
+        run_command(&mut client);
+        assert!(matches!(receive(&mut client), CommandOutput { .. }));
     }
 
     #[test]

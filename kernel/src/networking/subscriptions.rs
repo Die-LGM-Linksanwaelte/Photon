@@ -61,6 +61,18 @@ pub fn add_subscription(token: &SessionID, topic: &SubscribeTopic, update_mode: 
     }
 }
 
+/// Removes all subscriptions of a client session to a topic, regardless of their update mode.
+///
+/// # Arguments
+///
+/// * `token` - The unique session identifier of the requesting client.
+/// * `topic` - The topic the client no longer wants to monitor.
+pub fn remove_subscription(token: &SessionID, topic: &SubscribeTopic) {
+    if let Some(user_data) = SERVER_STATE.write().unwrap().get_mut(token) {
+        user_data.subscriptions.retain(|(subscribed_topic, _)| subscribed_topic != topic);
+    }
+}
+
 /// Entry point for engine-side DMX configuration changes.
 ///
 /// When the internal DMX allocation changes, this function updates the global cache

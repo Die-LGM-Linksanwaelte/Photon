@@ -26,6 +26,9 @@ pub struct Attribute {
     pub pretty_name: String,
     /// Used to group the attributes, for example `Position`. `None` if the device doesn't define it.
     pub feature_group: Option<String>,
+    /// Attributes with the same group belong together, for example `Pan` and `Tilt`. If one of them is set, the current
+    /// values of the others should be saved too.
+    pub activation_group: Option<String>,
     pub unit: PhysicalUnit,
 }
 

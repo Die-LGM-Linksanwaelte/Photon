@@ -108,6 +108,7 @@ impl<'a> ModeTranslator<'a> {
                 name: name.to_string(),
                 pretty_name: attribute.pretty.clone(),
                 feature_group: attribute.feature.0.as_ref().and_then(|path| path.names.first().cloned()),
+                activation_group: attribute.activation_group.resolve(self.gdtf).map(|group| group.name.to_string()),
                 unit: translate_unit(attribute.physical_unit),
             });
             self.attributes.len() - 1
@@ -172,10 +173,7 @@ impl<'a> ModeTranslator<'a> {
                 master: self.find_master(&self.instances[follower], master_name)?,
                 follower,
                 follower_function: find_function(channel, &relation.follower.names)?,
-                kind: match relation.relation_type {
-                    DMXRelationType::Multiply => RelationKind::Multiply,
-                    DMXRelationType::Override => RelationKind::Override,
-                },
+                kind: (&relation.relation_type).into(),
             });
         }
 
@@ -187,6 +185,15 @@ impl<'a> ModeTranslator<'a> {
         instance.find_master(name, &self.instances)
             .and_then(|master| self.instances.iter().position(|instance| std::ptr::eq(instance, master)))
             .ok_or_else(|| format!("Master channel \"{name}\" not found"))
+    }
+}
+
+impl From<&DMXRelationType> for RelationKind {
+    fn from(relation_type: &DMXRelationType) -> Self {
+        match relation_type {
+            DMXRelationType::Multiply => Self::Multiply,
+            DMXRelationType::Override => Self::Override,
+        }
     }
 }
 
@@ -261,6 +268,7 @@ mod tests {
     /// Two pixels with a color and a virtual dimmer for both, and a gobo channel that depends on a mode channel
     const DESCRIPTION: &str = r#"<GDTF DataVersion="1.2"><FixtureType Name="Bar" Manufacturer="M" FixtureTypeID="id">
         <AttributeDefinitions>
+            <ActivationGroups><ActivationGroup Name="Gobo1Pos"/></ActivationGroups>
             <FeatureGroups>
                 <FeatureGroup Name="Gobo" Pretty="Gobo"><Feature Name="Gobo"/></FeatureGroup>
                 <FeatureGroup Name="Color" Pretty="Color"><Feature Name="RGB"/></FeatureGroup>
@@ -271,7 +279,8 @@ mod tests {
                 <Attribute Name="Dimmer" Pretty="Dim" Feature="Control.Control" PhysicalUnit="LuminousIntensity"/>
                 <Attribute Name="ColorAdd_R" Pretty="R" Feature="Color.RGB" PhysicalUnit="ColorComponent"/>
                 <Attribute Name="Gobo1" Pretty="G1" Feature="Gobo.Gobo"/>
-                <Attribute Name="Gobo1Pos" Pretty="G1 Pos" Feature="Gobo.Gobo" PhysicalUnit="Angle"/>
+                <Attribute Name="Gobo1Pos" Pretty="G1 Pos" Feature="Gobo.Gobo" PhysicalUnit="Angle"
+                    ActivationGroup="Gobo1Pos"/>
                 <Attribute Name="Control1" Pretty="Ctrl1" Feature="Control.Control"/>
             </Attributes>
         </AttributeDefinitions>
@@ -376,6 +385,7 @@ mod tests {
             name: "Gobo1Pos".into(),
             pretty_name: "G1 Pos".into(),
             feature_group: Some("Gobo".into()),
+            activation_group: Some("Gobo1Pos".into()),
             unit: PhysicalUnit::Angle,
         });
         assert_eq!(fixture_type.channels[1].functions[0].attribute, None);

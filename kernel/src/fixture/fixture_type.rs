@@ -1,3 +1,5 @@
+use std::fmt;
+use std::fmt::{Display, Formatter};
 use std::ops::RangeInclusive;
 use common::physical_unit::PhysicalUnit;
 
@@ -10,6 +12,7 @@ use common::physical_unit::PhysicalUnit;
 pub struct FixtureType {
     pub name: String,
     pub manufacturer: String,
+    /// Empty if the type was defined by a command, because it has no modes then.
     pub mode: String,
     /// All attributes that are used by at least one function.
     pub attributes: Vec<Attribute>,
@@ -106,6 +109,13 @@ pub enum RelationKind {
     Multiply,
     /// Has no effect, like in grandMA3. The GDTF standard doesn't explain it.
     Override,
+}
+
+/// The name for the user, for example `Robin Spot (Mode 1)`
+impl Display for FixtureType {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        if self.mode.is_empty() { f.write_str(&self.name) } else { write!(f, "{} ({})", self.name, self.mode) }
+    }
 }
 
 impl Channel {

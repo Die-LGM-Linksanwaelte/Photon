@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use common::attribute_value::FunctionValue;
 use common::dmx_plan::{PlannedChannel, PlannedValue, ValueLayer};
 use common::feature_catalog::ChannelKey;
@@ -15,7 +15,7 @@ impl FixtureType {
     /// * `start_addresses` - The start address for each DMX break. Channels of missing breaks have no output
     /// * `set_values`      - The values that decide which mode is active, and therefore which defaults are used
     pub fn plan_channels(
-        &self, first_index: usize, start_addresses: &HashMap<u32, ChannelInUniverse>,
+        &self, first_index: usize, start_addresses: &BTreeMap<u32, ChannelInUniverse>,
         set_values: &HashMap<ChannelKey, FunctionValue>
     ) -> Vec<PlannedChannel> {
         self.resolve_values(set_values).into_iter().enumerate()
@@ -57,7 +57,8 @@ impl FixtureType {
 }
 
 impl Channel {
-    fn addresses(&self, start_addresses: &HashMap<u32, ChannelInUniverse>) -> Vec<ChannelInUniverse> {
+    /// The addresses of the channel from coarse to fine. Empty if it is virtual, or if its DMX break has no address.
+    pub fn addresses(&self, start_addresses: &BTreeMap<u32, ChannelInUniverse>) -> Vec<ChannelInUniverse> {
         start_addresses.get(&self.dmx_break)
             .map(|start| self.offsets.iter().map(|offset| add_offset(*start, *offset)).collect())
             .unwrap_or_default()
@@ -128,7 +129,7 @@ mod tests {
 
     #[test]
     fn addresses_depend_on_the_break_and_continue_in_the_next_universe() {
-        let starts = HashMap::from([(1, (511, 2)), (2, (9, 0))]);
+        let starts = BTreeMap::from([(1, (511, 2)), (2, (9, 0))]);
         let addresses: Vec<_> = color_type().plan_channels(0, &starts, &HashMap::new()).into_iter()
             .map(|channel| channel.addresses)
             .collect();
@@ -138,7 +139,7 @@ mod tests {
 
     #[test]
     fn channels_of_missing_breaks_have_no_output() {
-        let channels = color_type().plan_channels(0, &HashMap::from([(1, (0, 0))]), &HashMap::new());
+        let channels = color_type().plan_channels(0, &BTreeMap::from([(1, (0, 0))]), &HashMap::new());
 
         assert!(channels[2].addresses.is_empty());
         assert_eq!(channels[2].default.value, 3);
@@ -146,7 +147,7 @@ mod tests {
 
     #[test]
     fn defaults_and_masters_use_the_indices_of_the_plan() {
-        let channels = color_type().plan_channels(10, &HashMap::new(), &HashMap::new());
+        let channels = color_type().plan_channels(10, &BTreeMap::new(), &HashMap::new());
 
         assert_eq!(channels[0].default, PlannedValue { value: 0, range: 0..=999, masters: vec![11] });
         assert_eq!(channels[1].default, PlannedValue { value: 7, range: 0..=u32::MAX, masters: vec![] });
@@ -154,7 +155,7 @@ mod tests {
 
     #[test]
     fn defaults_stay_the_default_if_a_value_is_set() {
-        let channels = color_type().plan_channels(0, &HashMap::new(), &set("Red", "Red", 100.0));
+        let channels = color_type().plan_channels(0, &BTreeMap::new(), &set("Red", "Red", 100.0));
 
         assert_eq!(channels[0].default.value, 0);
     }
@@ -166,7 +167,7 @@ mod tests {
         fixture_type.channels[0].functions[0].mode_condition = condition(0..=127);
         fixture_type.channels[0].functions[1].mode_condition = condition(128..=255);
 
-        let channels = fixture_type.plan_channels(0, &HashMap::new(), &set("Fan", "Fan", 100.0));
+        let channels = fixture_type.plan_channels(0, &BTreeMap::new(), &set("Fan", "Fan", 100.0));
 
         assert_eq!(channels[0].default, PlannedValue { value: 1000, range: 1000..=65535, masters: vec![] });
     }

@@ -84,7 +84,7 @@ fn main() -> io::Result<()> {
         r_debug_log!(Info, "[Kernel Cli] User input: {}", input);
 
 
-        let response = run_command(true, input);
+        let response = run_command(None, input);
 
         r_log!(response.0, "[Kernel Cli] {}", response.1);
     }

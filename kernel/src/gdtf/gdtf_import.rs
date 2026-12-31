@@ -7,7 +7,9 @@ use common::networking::subscription_objects::GdtfList;
 use common::r_log;
 use gdtf_parser::{GdtfFile, VerifyWarning};
 use gdtf_parser::gdtf_share::{GdtfShare, ShareError};
+use crate::fixture::fixture_type::FixtureType;
 use crate::gdtf::GdtfStorage;
+use crate::gdtf::mode_translation::translate_mode;
 use crate::networking::on_gdtfs_update;
 
 /// The global folder with all GDTFs. Stays empty if the folder can't be opened, so the rest of the kernel still works.
@@ -77,6 +79,48 @@ pub fn gdtf_details(hash: &GdtfHash) -> Result<GdtfDetails, String> {
     Ok(details_of(hash.clone(), info, &gdtf))
 }
 
+/// Translates a DMX mode of a stored GDTF into the model for fixtures.
+///
+/// # Arguments
+///
+/// * `gdtf` - The name, the manufacturer and the name, or the start of the hash
+/// * `mode` - The name of the DMX mode
+///
+/// # Errors
+///
+/// Returns a message for the user if there is not exactly one such GDTF, it can't be read, or it doesn't have the mode.
+pub fn load_fixture_type(gdtf: &str, mode: &str) -> Result<FixtureType, String> {
+    let hash = find_gdtf(&list_gdtfs(), gdtf)?;
+    // The file is translated after the storage is unlocked again
+    let file = lock_storage().ok_or(NO_STORAGE)?.load(&hash).map_err(|e| e.to_string())?;
+
+    translate_mode(file.fixture_type(), mode)
+}
+
+/// Prefers names, so a name can't be hidden by the hash of another GDTF.
+fn find_gdtf(gdtfs: &GdtfList, search: &str) -> Result<GdtfHash, String> {
+    let lowercase = search.to_lowercase();
+    let has_name = |info: &GdtfInfo| {
+        info.name.to_lowercase() == lowercase || format!("{} {}", info.manufacturer, info.name).to_lowercase() == lowercase
+    };
+
+    let mut found: Vec<_> = gdtfs.iter().filter(|(_, info)| has_name(info)).collect();
+    if found.is_empty() && !search.is_empty() {
+        found = gdtfs.iter().filter(|(hash, _)| hash.to_string().starts_with(&lowercase)).collect();
+    }
+
+    match found.as_slice() {
+        [] => Err(format!("There is no imported GDTF named \"{search}\"")),
+        [(hash, _)] => Ok(hash.clone()),
+        _ => {
+            let gdtfs: Vec<_> = found.iter()
+                .map(|(hash, info)| format!("{} {} ({:.8})", info.manufacturer, info.name, hash.to_string()))
+                .collect();
+            Err(format!("There are multiple GDTFs for \"{search}\", use the start of the hash: {}", gdtfs.join(", ")))
+        }
+    }
+}
+
 fn download(rid: u64) -> Result<Vec<u8>, ShareError> {
     Ok(GdtfShare::login_public()?.download(rid)?.to_vec())
 }
@@ -116,4 +160,27 @@ fn translate_warning(warning: &VerifyWarning) -> GdtfWarning {
 fn lock_storage() -> Option<MutexGuard<'static, GdtfStorage>> {
     // A panic can't leave the storage in an invalid state, so it is still usable afterwards
     GDTF_STORAGE.get().map(|storage| storage.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn gdtf(digit: &str, manufacturer: &str, name: &str) -> (GdtfHash, GdtfInfo) {
+        let info = GdtfInfo { name: name.into(), manufacturer: manufacturer.into(), revision: None, rid: None };
+        (digit.repeat(64).try_into().unwrap(), info)
+    }
+
+    #[test]
+    fn gdtfs_are_found_by_name_and_hash() {
+        let gdtfs = vec![gdtf("a", "Robe", "Spot"), gdtf("b", "Martin", "Spot"), gdtf("c", "Martin", "aa")];
+        let find = |search| find_gdtf(&gdtfs, search).map(|hash| hash.to_string()[..1].to_string());
+
+        assert_eq!(find("robe spot").unwrap(), "a");
+        assert_eq!(find("BBBB").unwrap(), "b");
+        assert_eq!(find("aa").unwrap(), "c");
+        assert!(find("Spot").unwrap_err().contains("Robe Spot (aaaaaaaa), Martin Spot (bbbbbbbb)"));
+        assert!(find("Wash").unwrap_err().contains("no imported GDTF"));
+        assert!(find("").is_err());
+    }
 }

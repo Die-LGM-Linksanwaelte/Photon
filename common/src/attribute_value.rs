@@ -1,3 +1,5 @@
+use std::fmt;
+use std::fmt::{Display, Formatter};
 use serde::{Deserialize, Serialize};
 use crate::feature_catalog::FunctionKey;
 
@@ -18,4 +20,24 @@ pub enum AttributeValue {
 pub struct FunctionValue {
     pub function: FunctionKey,
     pub value: AttributeValue,
+}
+
+/// A value like the user enters it. The kernel decides what it means for the attribute.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ValueInput {
+    /// In the unit of the attribute, or in percent if it has none.
+    Number(f64),
+    Percent(f64),
+    /// The name of a channel set, for example `Gobo 3`.
+    ChannelSet(String),
+}
+
+impl Display for ValueInput {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            ValueInput::Number(number) => write!(f, "{number}"),
+            ValueInput::Percent(percent) => write!(f, "{percent}%"),
+            ValueInput::ChannelSet(name) => write!(f, "\"{name}\""),
+        }
+    }
 }

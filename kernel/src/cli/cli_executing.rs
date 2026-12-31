@@ -1,58 +1,67 @@
-use crate::debug_panic_or_return_log;
 use std::cmp::Ordering;
-use std::collections::HashMap;
 use std::io;
 use std::io::Write;
 use crate::r_log;
 use crate::networking::announce_shutdown;
-use common::cli_actions::{CliAction, CliActionResponse};
-use common::cli_actions::CliActionResponse::{Ack, FixtureError, FixtureTypeInfo, UnsupportedCommand};
+use common::attribute_value::ValueInput;
+use common::cli_actions::{format_addresses, CliAction, CliActionResponse};
+use common::cli_actions::CliActionResponse::{Ack, FixtureTypeInfo, UnsupportedCommand};
 use common::logging::LogLevel;
 use common::logging::LogLevel::{Info, UserError, UserSuccess, Warning};
-use common::fixture::{ChannelIndex, ChannelValue, ChannelParameter, PropertyType, FixtureType, ColorPropertyType, Fixture};
-use common::fixture::ChannelError::{ChannelAlreadyInUse, ChannelOutOfRange, UniverseOutOfRange};
-use common::fixture::FixtureError::{ChannelError, DmxStateDesync, FixtureNameAlreadyInUse, FixtureTypeNameAlreadyInUse, InvalidFixture, InvalidFixtureType, InvalidPropertyType, MissingProperty, MultipleColorOutputTypes};
+use common::fixture::{ChannelDefinition, FixtureError, FixtureType, FixtureTypeSource};
 use common::r_debug_log;
 use common::gdtf::GdtfDetails;
+use common::networking::messages::SessionID;
 use common::networking::import_objects::{FileContent, GdtfSource};
 use crate::fixture;
+use crate::fixture::{FixtureSummary, ProgrammerOwner};
 use crate::gdtf;
 
 /// Executes a structured [`CliAction`], returning a tuple containing the resulting [`LogLevel`] and a message string.
 ///
 /// # Arguments
 ///
-/// * `is_kernel`   - Flag indicating whether the action is executed from the kernel console
-/// * `cli_action`  - Reference to the [`CliAction`] to execute
-pub(super) fn execute_cli_action(is_kernel: bool, cli_action: &CliAction) -> (LogLevel, String) {
+/// * `session`    - The session of the client, or `None` if the action comes from the kernel console
+/// * `cli_action` - Reference to the [`CliAction`] to execute
+pub(super) fn execute_cli_action(session: Option<SessionID>, cli_action: &CliAction) -> (LogLevel, String) {
+    let is_kernel = session.is_none();
+
     match cli_action {
         CliAction::Help => {
             const HELP_TEXT: &str = include_str!("../../../common/help.txt");
             (UserSuccess, HELP_TEXT.to_string())
         },
 
-        CliAction::FixtureNew { name, channels } => {
-            new_fixture_type(name.clone(), channels.clone())
+        CliAction::FixtureNew(definition) => {
+            describe_result(fixture::define_type(definition.clone()), format!("{} created successfully", definition.name))
         },
 
-        CliAction::FixtureAdd { name, fixture_type_name, universe, channel } => {
-            new_fixture(name.clone(), fixture_type_name.clone(), *universe, *channel)
+        CliAction::FixtureAdd { name, fixture_type, addresses } => {
+            let result = fixture::add_fixture(name.clone(), fixture_type.clone(), addresses.clone());
+            describe_result(result, format!("{name} created successfully"))
         },
-        
-        CliAction::FixtureMove {fixture_name, new_universe, new_channel} => {
-            move_fixture(fixture_name.clone(), *new_universe, *new_channel)
-        }
-        
+
+        CliAction::FixtureMove { fixture_name, new_addresses } => {
+            let result = fixture::move_fixture(fixture_name.clone(), new_addresses.clone());
+            describe_result(result, format!("{fixture_name} moved successfully"))
+        },
+
         CliAction::FixtureRemove { fixture_name } => {
-            remove_fixture(fixture_name.clone())
-        }
-
-        CliAction::FixtureSet {name, property_type, value} => {
-            set_property_value(name.clone(), property_type.clone(), *value)
+            describe_result(fixture::remove_fixture(fixture_name.clone()), format!("{fixture_name} removed successfully"))
         },
 
-        CliAction::FixtureGetType { fixture_name } => {
-            get_fixture_type(fixture_name.clone())
+        CliAction::FixtureSet { name, attribute, value } => {
+            let result = fixture::set_value(session.into(), name.clone(), attribute.clone(), value.clone());
+            describe_result(result, format!("{attribute} of {name} set to {value}"))
+        },
+
+        CliAction::ProgrammerClear => {
+            describe_result(fixture::clear_programmer(session.into()), "Programmer cleared".to_string())
+        },
+
+        CliAction::FixtureGetType { fixture_name } => match fixture::get_fixture_type(fixture_name.clone()) {
+            Ok(fixture_type) => (Info, format!("\"{fixture_name}\" is a fixture of the type \"{fixture_type}\"")),
+            Err(e) => (UserError, format!("Error: {e}")),
         },
 
         CliAction::ListFixtures => {
@@ -83,10 +92,17 @@ pub(super) fn execute_cli_action(is_kernel: bool, cli_action: &CliAction) -> (Lo
         },
 
         CliAction::OtherCommands {command} => {
-            execute_debug_command(command.clone())
+            execute_debug_command(session, command.clone())
         },
 
         //_ => (Error, "Not yet implemented".to_string())
+    }
+}
+
+fn describe_result(result: Result<(), FixtureError>, success: String) -> (LogLevel, String) {
+    match result {
+        Ok(()) => (UserSuccess, success),
+        Err(e) => (UserError, format!("Error: {e}")),
     }
 }
 
@@ -95,8 +111,9 @@ pub(super) fn execute_cli_action(is_kernel: bool, cli_action: &CliAction) -> (Lo
 ///
 /// # Arguments
 ///
-/// * `line` - The raw debug command string
-fn execute_debug_command(line: String) -> (LogLevel, String) {
+/// * `session` - The session of the client, or `None` if the command comes from the kernel console
+/// * `line`    - The raw debug command string
+fn execute_debug_command(session: Option<SessionID>, line: String) -> (LogLevel, String) {
     let mut line_iter = line.split_ascii_whitespace();
     //We want to check the arg count, we don't want the command counted
     let arg_count = line_iter.clone().count().saturating_sub(1);
@@ -104,39 +121,23 @@ fn execute_debug_command(line: String) -> (LogLevel, String) {
 
         Some("create_debug") if cfg!(all(debug_assertions, not(test))) => {
             let fixture_type_name = "rgb".to_string();
-            let universe = 0;
+            let channels = ["red", "green", "blue"].into_iter().zip(0..)
+                .map(|(attribute, offset)| ChannelDefinition { attribute: attribute.to_string(), offsets: vec![offset] })
+                .collect();
 
-            let mut channels = HashMap::new();
-            channels.insert(
-                PropertyType::Color(ColorPropertyType::Red), ChannelParameter::new(0, universe)
-            );
-            channels.insert(
-                PropertyType::Color(ColorPropertyType::Green), ChannelParameter::new(1, universe)
-            );
-            channels.insert(
-                PropertyType::Color(ColorPropertyType::Blue), ChannelParameter::new(2, universe)
-            );
+            let new_command = CliAction::FixtureNew(FixtureType { name: fixture_type_name.clone(), channels });
 
-            let new_command = CliAction::FixtureNew {
-                name: fixture_type_name.clone(),
-                channels,
-            };
-
-            if let (UserError,error) = execute_cli_action(false,&new_command) {
-                return (UserError,error.to_string());
+            if let (UserError, error) = execute_cli_action(session, &new_command) {
+                return (UserError, error);
             }
             for i in 0..50 {
-                let name = i.to_string();
-                let start_channel = i * 3;
-
                 let add_command = CliAction::FixtureAdd {
-                    name,
-                    fixture_type_name: fixture_type_name.clone(),
-                    universe,
-                    channel: start_channel
+                    name: i.to_string(),
+                    fixture_type: FixtureTypeSource::Custom(fixture_type_name.clone()),
+                    addresses: vec![(i * 3, 0)],
                 };
 
-                match execute_cli_action(false, &add_command) {
+                match execute_cli_action(session, &add_command) {
                     (UserSuccess, _) => continue,
                     x => return x
                 }
@@ -145,37 +146,27 @@ fn execute_debug_command(line: String) -> (LogLevel, String) {
         }
 
         Some("set_all") if arg_count == 2 && cfg!(all(debug_assertions, not(test))) => {
-            let property_name = line_iter.next().unwrap().to_string();
-            let value = line_iter.next().unwrap().to_string();
+            let attribute = line_iter.next().unwrap().to_string();
+            let value = line_iter.next().unwrap();
 
-            let property_type = match PropertyType::from_str(&*property_name) {
-                Ok(property_type) => property_type,
-                Err(InvalidPropertyType(property_type)) => {
-                    return (UserError,format!("Error: \"{property_type}\" is not a valid PropertyType"))
-                }
-                Err(_) => unreachable!() //All possible Errors have been handles
-            };
-
-            let value = match crate::cli::command_parsing::parse_cli_value(&*value) {
-                Ok(value) => value,
-                Err(e) => return (UserError,e.to_string()),
+            let Ok(percent) = value.trim_end_matches('%').parse() else {
+                return (UserError, format!("Error: \"{value}\" is not a valid percentage"));
             };
 
             for i in 0..50 {
-                let name = i.to_string();
                 let set_command = CliAction::FixtureSet {
-                    name,
-                    property_type: property_type.clone(),
-                    value,
+                    name: i.to_string(),
+                    attribute: attribute.clone(),
+                    value: ValueInput::Percent(percent),
                 };
 
-                match execute_cli_action(false, &set_command) {
+                match execute_cli_action(session, &set_command) {
                     (UserSuccess, _) => continue,
                     x => return x
                 }
             }
 
-            (UserSuccess,format!("Set {} to {} in all debug-fixtures", property_type, value))
+            (UserSuccess, format!("Set {attribute} to {percent}% in all debug-fixtures"))
         }
 
         Some("break") if cfg!(all(debug_assertions, not(test))) => {
@@ -194,68 +185,37 @@ fn execute_debug_command(line: String) -> (LogLevel, String) {
 ///
 /// # Arguments
 ///
+/// * `session`    - The session of the client
 /// * `cli_action` - Reference to the [`CliAction`] to process implicitly
-pub(crate) fn execute_implicit_cli_action(cli_action: &CliAction) -> CliActionResponse {
+pub(crate) fn execute_implicit_cli_action(session: SessionID, cli_action: &CliAction) -> CliActionResponse {
     match cli_action {
         CliAction::Help => {
             r_debug_log!(Warning, "A Client has sent an implicit Help-Command. Please dont let him do that.");
             UnsupportedCommand
         }
 
-        CliAction::FixtureNew { name, channels } => {
-            if let Err(e) = FixtureType::new(name.clone(), channels.clone()) {
-                r_debug_log!(Warning, "Implicit FixtureNew threw an (User-)Error: {:?}", e);
-                FixtureError(e)
-            } else {
-                Ack
-            }
+        CliAction::FixtureNew(definition) => respond(fixture::define_type(definition.clone())),
+
+        CliAction::FixtureAdd { name, fixture_type, addresses } => {
+            respond(fixture::add_fixture(name.clone(), fixture_type.clone(), addresses.clone()))
         }
 
-        CliAction::FixtureAdd { name, fixture_type_name, universe, channel } => {
-            if let Err(e) = fixture::new_fixture(name.clone(), fixture_type_name.clone(), *channel, *universe) {
-                r_debug_log!(Warning, "Implicit FixtureAdd threw an (User-)Error: {:?}", e);
-                FixtureError(e)
-            } else {
-                Ack
-            }
+        CliAction::FixtureMove { fixture_name, new_addresses } => {
+            respond(fixture::move_fixture(fixture_name.clone(), new_addresses.clone()))
         }
 
-        CliAction::FixtureMove { fixture_name, new_universe, new_channel } => {
-            if let Err(e) = fixture::move_fixture(fixture_name.clone(), *new_channel, *new_universe) {
-                r_debug_log!(Warning, "Implicit FixtureMove threw an (User-)Error: {:?}", e);
-                FixtureError(e)
-            } else {
-                Ack
-            }
+        CliAction::FixtureRemove { fixture_name } => respond(fixture::remove_fixture(fixture_name.clone())),
+
+        CliAction::FixtureSet { name, attribute, value } => {
+            respond(fixture::set_value(ProgrammerOwner::Session(session), name.clone(), attribute.clone(), value.clone()))
         }
 
-        CliAction::FixtureRemove { fixture_name } => {
-            if let Err(e) = fixture::remove_fixture(fixture_name.clone()) {
-                r_debug_log!(Warning, "Implicit FixtureRemove threw an (User-)Error: {:?}", e);
-                FixtureError(e)
-            } else {
-                Ack
-            }
-        }
+        CliAction::ProgrammerClear => respond(fixture::clear_programmer(ProgrammerOwner::Session(session))),
 
-        CliAction::FixtureSet {name, property_type, value} => {
-            if let Err(e) = fixture::set_property(name.clone(), property_type.clone(), *value) {
-                r_debug_log!(Warning, "Implicit FixtureSet threw an (User-)Error: {:?}", e);
-                FixtureError(e)
-            } else {
-                Ack
-            }
-        }
-
-        CliAction::FixtureGetType { fixture_name } => {
-            match fixture::get_fixture_type(fixture_name.clone()) {
-                Ok(fixture_type) => FixtureTypeInfo(fixture_type),
-                Err(e) => {
-                    r_debug_log!(Warning, "Implicit FixtureGetType threw an (User-)Error: {:?}", e);
-                    FixtureError(e)
-                },
-            }
-        }
+        CliAction::FixtureGetType { fixture_name } => match fixture::get_fixture_type(fixture_name.clone()) {
+            Ok(fixture_type) => FixtureTypeInfo(fixture_type),
+            Err(e) => respond(Err(e)),
+        },
 
         CliAction::ListFixtures => {
             let fixtures = fixture::list_fixtures();
@@ -288,226 +248,12 @@ pub(crate) fn execute_implicit_cli_action(cli_action: &CliAction) -> CliActionRe
     }
 }
 
-/// Creates a new fixture type definition with the given name and channel mappings.
-///
-/// # Arguments
-///
-/// * `name`     - The name of the new fixture type
-/// * `channels` - A map linking property types to their channel parameters
-fn new_fixture_type(name: String, channels: HashMap<PropertyType, ChannelParameter>) -> (LogLevel, String) {
-    match FixtureType::new(name.clone(), channels) {
-
-        Err(ChannelError(ChannelAlreadyInUse(channel_type))) => {
-            (UserError,format!("Error: The channel {channel_type} overlaps with another channel."))
-        }
-
-        Err(ChannelError(ChannelOutOfRange)) => {
-            (UserError,"Error: A Channel is higher than the size of the Universe. This is not yet supported".into())
-        }
-
-        Err(FixtureTypeNameAlreadyInUse(name)) => {
-            (UserError, format!("Error: The Fixture type name {name} is already used."))
-        }
-
-        Err(InvalidPropertyType(property_type)) => {
-            (UserError,format!("Error: \"{property_type}\" is not a valid PropertyType"))
-        }
-
-        Err(MultipleColorOutputTypes(error_message)) => {
-            (UserError,error_message)
-        }
-
-        Err(_) => {
-            debug_panic_or_return_log!("new_fixture_type() threw an Error it shouldn't")
-        }
-
-        Ok(()) => {
-            (UserSuccess,format!("{} created successfully", name))
-        }
-    }
-}
-
-/// Spawns a new fixture instance based on an existing fixture type at the specified universe and channel.
-///
-/// # Arguments
-///
-/// * `name`              - The name/identifier for the new fixture instance
-/// * `fixture_type_name` - The name of the fixture type to instantiate
-/// * `universe`          - The target universe index
-/// * `channel`           - The starting channel index
-fn new_fixture(name: String, fixture_type_name: String, universe: usize, channel: ChannelIndex,)
-    -> (LogLevel, String) {
-    match fixture::new_fixture(name.clone(), fixture_type_name, channel, universe) {
-
-        Err(FixtureNameAlreadyInUse(name)) => {
-            (UserError,format!("Error: The Fixture name {name} is already used."))
-        }
-
-        Err(InvalidFixtureType(fixture_type_name)) => {
-            (UserError,format!("Error: There is no fixture-type named \"{fixture_type_name}\"."))
-        }
-
-        Err(ChannelError(ChannelAlreadyInUse(overlapping_fixture))) => {
-            (UserError,format!(
-                "Error: At least one Channel of this fixture is overlapping with {}. Fixture has not been created.",
-                overlapping_fixture
-            ))
-        }
-
-        Err(ChannelError(ChannelOutOfRange)) => {
-            (UserError,"Error: fixture overflows out of this remaining universe".to_string())
-        }
-
-        Err(ChannelError(UniverseOutOfRange)) => {
-            debug_panic_or_return_log!(
-                "Fatal Error: Fixture created in Universe that does not exist. Normally, the programm should \
-                automatically create an universe, but somehow, this hasn't happened"
-            )
-        }
-
-        Err(DmxStateDesync) => {
-            debug_panic_or_return_log!(
-                "Fatal Error: Dmx-State has desynced from real Fixture-Positions"
-            )
-        }
-
-        Err(_) => {
-            debug_panic_or_return_log!("new_fixture_type() threw an Error it shouldn't")
-        }
-
-        Ok(_) => {
-            (UserSuccess,format!("{} created successfully", name))
-        }
-    }
-}
-
-/// Relocates an existing fixture instance to a new universe and channel position.
-///
-/// # Arguments
-///
-/// * `fixture_name`  - The name of the fixture to move
-/// * `new_universe`  - The destination universe index
-/// * `new_channel`   - The destination starting channel index
-fn move_fixture(fixture_name: String, new_universe: usize, new_channel: ChannelIndex) -> (LogLevel, String) {
-    match fixture::move_fixture(fixture_name.clone(), new_channel, new_universe) {
-
-        Err(InvalidFixture(fixture_name)) => {
-            (UserError,format!("Error: There is no fixture named \"{fixture_name}\"."))
-        }
-
-        Err(ChannelError(ChannelAlreadyInUse(overlapping_fixture))) => {
-            (UserError,format!(
-                "Error: At least one Channel of this fixture is overlapping with {}. Fixture has not been created.",
-                overlapping_fixture
-            ))
-        }
-
-        Err(ChannelError(ChannelOutOfRange)) => {
-            (UserError,"Error: fixture overflows out of this remaining universe".to_string())
-        }
-
-        Err(ChannelError(UniverseOutOfRange)) => {
-            debug_panic_or_return_log!(
-                "Fatal Error: Fixture created in Universe that does not exist. Normally, the programm should \
-                automatically create an universe, but somehow, this hasn't happened"
-            )
-        }
-
-        Err(DmxStateDesync) => {
-            debug_panic_or_return_log!(
-                "Fatal Error: Dmx-State has desynced from real Fixture-Positions"
-            )
-        }
-
-        Err(_) => {
-            debug_panic_or_return_log!("new_fixture_type() threw an Error it shouldn't")
-        }
-
-        Ok(_) => {
-            (UserSuccess,format!("{} moved successfully", fixture_name))
-        }
-    }
-}
-
-/// Removes an existing fixture instance.
-///
-/// # Arguments
-///
-/// * `fixture_name` - The name of the fixture to remove
-fn remove_fixture(fixture_name: String) -> (LogLevel, String) {
-    match fixture::remove_fixture(fixture_name.clone()) {
-
-        Err(InvalidFixture(fixture_name)) => {
-            (UserError,format!("Error: There is no fixture named \"{fixture_name}\""))
-        }
-
-        Err(ChannelError(UniverseOutOfRange)) => {
-            debug_panic_or_return_log!(
-                "Fatal Error: Fixture {} is in a non-existent Universe", fixture_name
-            )
-        }
-
-        Err(DmxStateDesync) => {
-            debug_panic_or_return_log!(
-                "Fatal Error: Dmx-State has desynced from real Fixture-Positions"
-            )
-        }
-
-        Err(_) => {
-            debug_panic_or_return_log!("new_fixture_type() threw an Error it shouldn't")
-        }
-
-        Ok(_) => {
-            (UserSuccess,format!("{} removed successfully", fixture_name))
-        }
-    }
-}
-
-/// Updates a specific property value on a target fixture instance.
-///
-/// # Arguments
-///
-/// * `fixture_name`  - The name of the fixture to update
-/// * `property_type` - The property type to modify
-/// * `value`         - The new channel value to assign
-fn set_property_value(fixture_name: String, property_type: PropertyType, value: ChannelValue) -> (LogLevel, String) {
-    match fixture::set_property(fixture_name.clone(), property_type.clone(), value) {
-        Err(InvalidFixture(name)) => {
-            (UserError,format!("Error: \"{name}\" is not a valid Fixture"))
-        }
-
-        Err(MissingProperty(_)) => {
-            (UserError,format!("Error: \"{fixture_name}\" has no property \"{property_type}\""))
-        }
-
-        Err(_) => {
-            debug_panic_or_return_log!("new_fixture_type() threw an Error it shouldn't")
-        }
-
-        Ok(_) => {
-            (UserSuccess,format!("Value {property_type} of {fixture_name} changed successfully to {value}"))
-        }
-    }
-}
-
-/// Queries and retrieves the type name associated with a specific fixture instance.
-///
-/// # Arguments
-///
-/// * `fixture_name` - The name of the fixture to query
-fn get_fixture_type(fixture_name: String) -> (LogLevel, String) {
-    match fixture::get_fixture_type(fixture_name.clone()) {
-
-        Err(InvalidFixture(fixture)) => {
-            (UserError,format!("Error: \"{fixture}\" is not a valid Fixture"))
-        }
-
-        Err(_) => {
-            debug_panic_or_return_log!("get_fixture_type_from_string() threw an Error it shouldn't")
-        }
-
-        Ok(fixture_type) => {
-            (Info,format!("\"{fixture_name}\" is a fixture of the type \"{fixture_type}\""))
+fn respond(result: Result<(), FixtureError>) -> CliActionResponse {
+    match result {
+        Ok(()) => Ack,
+        Err(e) => {
+            r_debug_log!(Warning, "An implicit command threw an (User-)Error: {}", e);
+            CliActionResponse::FixtureError(e)
         }
     }
 }
@@ -566,10 +312,10 @@ fn list_gdtfs() -> (LogLevel, String) {
     }
 
     let mut output = "Imported GDTFs:".to_string();
-    for (_, info) in gdtfs {
+    for (hash, info) in gdtfs {
         let revision = info.revision.map_or("no revision".to_string(), |revision| revision.text);
         let rid = info.rid.map_or(String::new(), |rid| format!(", rid {rid}"));
-        output.push_str(&format!("\n{} {} ({revision}{rid})", info.manufacturer, info.name));
+        output.push_str(&format!("\n{} {} ({revision}{rid}, hash {:.8})", info.manufacturer, info.name, hash.to_string()));
     }
 
     (Info, output)
@@ -580,17 +326,10 @@ fn list_gdtfs() -> (LogLevel, String) {
 /// Fixture types are sorted lexicographically, while names use natural ordering
 /// so numeric portions are compared by value (for example, `2` precedes `19`).
 /// Each column is sized to fit its widest value or header.
-fn format_fixture_table(fixtures: &[Fixture]) -> String {
+fn format_fixture_table(fixtures: &[FixtureSummary]) -> String {
     let mut rows: Vec<(String, String, String)> = fixtures
         .iter()
-        .map(|fixture| {
-            let (universe, start_channel) = fixture.get_start_address();
-            (
-                fixture.get_fixture_type(),
-                fixture.get_name().to_string(),
-                format!("{universe}.{start_channel}"),
-            )
-        })
+        .map(|fixture| (fixture.fixture_type.clone(), fixture.name.clone(), format_addresses(&fixture.addresses)))
         .collect();
 
     rows.sort_by(|left, right| {
@@ -743,16 +482,4 @@ fn shutdown_kernel(save_changes: &Option<bool>) {
 
         std::process::exit(0);
     }
-}
-
-/// Macro that either triggers a panic in debug mode (outside tests) or returns an error log tuple.
-#[macro_export]
-macro_rules! debug_panic_or_return_log {
-    ($($arg:tt)*) => {{
-        #[cfg(all(debug_assertions, not(test)))]
-        panic!("{}", format!($($arg)*));
-
-        #[cfg(not(all(debug_assertions, not(test))))]
-        (LogLevel::Error, format!($($arg)*))
-    }};
 }

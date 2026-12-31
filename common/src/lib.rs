@@ -15,8 +15,7 @@
 //! * **`attribute_value`**: The values a user can choose for a fixture, for example 45° or a gobo.
 //! * **`dmx_plan`**: Tells the interface which channels exist, and which values they have.
 //! * **`feature_catalog`**: Describes for clients what a fixture type can do, grouped by features like position or color.
-//! * **`fixture`**: Contains the foundational lighting models, including DMX channel mappings, fixture profiles
-//! (`fixture_type`), and color management structures.
+//! * **`fixture`**: Contains DMX addresses, simple fixture types that are defined by commands, and the errors of fixtures.
 //! * **`gdtf`**: Describes the GDTF files stored in the kernel, for example their name, manufacturer and DMX modes.
 //! * **`logging`**: Provides a robust, thread-safe, and asynchronous logging infrastructure with customizable sinks
 //! (e.g., terminal and file output) and distinct severity levels.

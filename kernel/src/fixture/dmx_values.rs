@@ -28,6 +28,7 @@ impl ResolvedChannel {
 }
 
 impl FixtureType {
+    #[allow(dead_code)] //TODO Remove as soon as modes are set automatically
     /// Calculates the DMX values of all channels, in the same order and in the resolution of each channel. Relations are
     /// not included.
     ///
@@ -48,6 +49,7 @@ impl FixtureType {
         (0..self.channels.len()).map(|channel| resolver.resolve(channel)).collect()
     }
 
+    #[allow(dead_code)] //TODO Remove as soon as modes are set automatically
     /// Returns the index of the function that is active on a channel. `None` if the channel is in a gap between functions.
     ///
     /// # Arguments
@@ -113,6 +115,11 @@ impl ValueResolver<'_> {
 impl Channel {
     /// The value that was chosen by the user. `None` if there is none, or if it isn't usable.
     pub fn set_value(&self, set_values: &HashMap<ChannelKey, FunctionValue>) -> Option<ResolvedValue> {
+        // Most fixtures have no values, and creating the key is much slower than this check
+        if set_values.is_empty() {
+            return None;
+        }
+
         let set_value = set_values.get(&ChannelKey::from(self))?;
         let function = self.find_function(&set_value.function.logical_channel, &set_value.function.name)?;
         let value = self.functions[function].to_dmx(&set_value.value)?;

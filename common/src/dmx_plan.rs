@@ -36,3 +36,12 @@ pub struct PlannedValue {
 /// The values of a single source, for example the programmer of one user. The keys are indices of channels in the
 /// [`DmxPlan`].
 pub type ValueLayer = HashMap<usize, PlannedValue>;
+
+/// Sent to the interface whenever something changes. The layers always belong to the newest plan.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OutputUpdate {
+    /// `None` if the plan is still the same.
+    pub plan: Option<DmxPlan>,
+    /// All layers. If multiple layers contain the same channel, the last one is used.
+    pub layers: Vec<ValueLayer>,
+}

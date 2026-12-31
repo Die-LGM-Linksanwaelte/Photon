@@ -490,7 +490,7 @@ fn handle_messages(
         }
 
         TcpClientMessage::ExecuteCommand{ command, response_id} => {
-            let answer = run_command(false, command);
+            let answer = run_command(Some(token), command);
             r_log!(answer.0, "[Conn {}] {}", connection_id, answer.1);
             Some(CommandOutput{
                 answer,
@@ -499,7 +499,7 @@ fn handle_messages(
         }
 
         TcpClientMessage::ExecuteImplicitCommand { command, response_id} => {
-            let answer = execute_implicit_cli_action(&command);
+            let answer = execute_implicit_cli_action(token, &command);
             //TODO Add logging for this
             Some(ImplicitCommandOutput {
                 answer,

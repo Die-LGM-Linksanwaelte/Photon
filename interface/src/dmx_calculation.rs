@@ -1,18 +1,41 @@
-use common::dmx_plan::{DmxPlan, PlannedValue, ValueLayer};
+use common::dmx_plan::{DmxPlan, OutputUpdate, PlannedValue, ValueLayer};
 use common::fixture::{ChannelInUniverse, MAX_CHANNEL};
 
 /// The DMX values of all channels of a universe
 type Universe = [u8; MAX_CHANNEL as usize];
 
-/// Calculates the DMX output of all universes that are used by the plan.
-///
+/// Everything the kernel has sent so far
+#[derive(Default)]
+pub struct OutputState {
+    plan: DmxPlan,
+    layers: Vec<ValueLayer>,
+    universe_count: usize,
+}
+
+impl OutputState {
+    pub fn apply(&mut self, update: OutputUpdate) {
+        if let Some(plan) = update.plan {
+            // Universes are never removed, because many Art-Net devices would keep their last values forever
+            self.universe_count = self.universe_count.max(universe_count(&plan));
+            self.plan = plan;
+        }
+        self.layers = update.layers;
+    }
+
+    /// Calculates the DMX output of all universes that have been used so far.
+    pub fn calculate_universes(&self) -> Vec<Universe> {
+        calculate_universes(&self.plan, &self.layers, self.universe_count)
+    }
+}
+
 /// # Arguments
 ///
-/// * `plan`   - All channels that exist
-/// * `layers` - The values of all sources. If multiple layers contain the same channel, the last one is used
-pub fn calculate_universes(plan: &DmxPlan, layers: &[ValueLayer]) -> Vec<Universe> {
+/// * `plan`           - All channels that exist
+/// * `layers`         - The values of all sources. If multiple layers contain the same channel, the last one is used
+/// * `universe_count` - The number of universes to calculate, at least as many as the plan uses
+fn calculate_universes(plan: &DmxPlan, layers: &[ValueLayer], universe_count: usize) -> Vec<Universe> {
     let values = current_values(plan, layers);
-    let mut universes = vec![[0; MAX_CHANNEL as usize]; universe_count(plan)];
+    let mut universes = vec![[0; MAX_CHANNEL as usize]; universe_count];
 
     for (index, channel) in plan.channels.iter().enumerate() {
         write_value(&mut universes, &channel.addresses, multiplied(index, &values));
@@ -92,6 +115,12 @@ mod tests {
         PlannedChannel { addresses, default }
     }
 
+    fn calculate(plan: &DmxPlan, layers: &[ValueLayer]) -> Vec<Universe> {
+        let mut state = OutputState::default();
+        state.apply(OutputUpdate { plan: Some(plan.clone()), layers: layers.to_vec() });
+        state.calculate_universes()
+    }
+
     /// The output of a color on DMX 128 to 255 with a virtual dimmer
     fn dimmed_color(color: u32, dimmer: u32) -> u8 {
         let plan = DmxPlan { channels: vec![
@@ -99,7 +128,7 @@ mod tests {
             channel(vec![], value(dimmer, 0..=u32::MAX, vec![])),
         ]};
 
-        calculate_universes(&plan, &[])[0][0]
+        calculate(&plan, &[])[0][0]
     }
 
     #[test]
@@ -108,7 +137,7 @@ mod tests {
             channel(vec![(511, 0), (0, 1)], value(0x1234, 0..=0xFFFF, vec![])),
             channel(vec![(5, 1), (6, 1), (7, 1), (8, 1)], value(0x01020304, 0..=u32::MAX, vec![])),
         ]};
-        let universes = calculate_universes(&plan, &[]);
+        let universes = calculate(&plan, &[]);
 
         assert_eq!(universes.len(), 2);
         assert_eq!((universes[0][511], universes[1][0]), (0x12, 0x34));
@@ -131,7 +160,7 @@ mod tests {
             values.iter().map(|(index, set)| (*index, value(*set, 0..=255, vec![]))).collect()
         };
 
-        assert_eq!(calculate_universes(&plan, &[layer(&[(0, 10), (1, 11)]), layer(&[(1, 20)])])[0][..3], [10, 20, 1]);
+        assert_eq!(calculate(&plan, &[layer(&[(0, 10), (1, 11)]), layer(&[(1, 20)])])[0][..3], [10, 20, 1]);
     }
 
     #[test]
@@ -143,7 +172,7 @@ mod tests {
         let color = ValueLayer::from([(0, value(200, 0..=255, vec![1]))]);
         let dimmer = ValueLayer::from([(1, value(50, 0..=100, vec![]))]);
 
-        assert_eq!(calculate_universes(&plan, &[color, dimmer])[0][0], 100);
+        assert_eq!(calculate(&plan, &[color, dimmer])[0][0], 100);
     }
 
     /// The output of channels with the given values and masters, which all use DMX 0 to 200
@@ -154,7 +183,7 @@ mod tests {
                 .collect()
         };
 
-        calculate_universes(&plan, &[])[0][..channels.len()].to_vec()
+        calculate(&plan, &[])[0][..channels.len()].to_vec()
     }
 
     #[test]
@@ -174,6 +203,27 @@ mod tests {
 
     #[test]
     fn an_empty_plan_has_no_universes() {
-        assert!(calculate_universes(&DmxPlan::default(), &[]).is_empty());
+        assert!(calculate(&DmxPlan::default(), &[]).is_empty());
+    }
+
+    #[test]
+    fn unused_universes_are_still_sent_with_zeros() {
+        let plan = DmxPlan { channels: vec![channel(vec![(0, 1)], value(9, 0..=255, vec![]))] };
+        let mut state = OutputState::default();
+        state.apply(OutputUpdate { plan: Some(plan), layers: vec![] });
+        assert_eq!(state.calculate_universes()[1][0], 9);
+
+        state.apply(OutputUpdate { plan: Some(DmxPlan::default()), layers: vec![] });
+        assert_eq!(state.calculate_universes(), [[0; MAX_CHANNEL as usize]; 2]);
+    }
+
+    #[test]
+    fn updates_without_plan_keep_the_old_one() {
+        let plan = DmxPlan { channels: vec![channel(vec![(0, 0)], value(9, 0..=255, vec![]))] };
+        let mut state = OutputState::default();
+        state.apply(OutputUpdate { plan: Some(plan), layers: vec![] });
+        state.apply(OutputUpdate { plan: None, layers: vec![ValueLayer::from([(0, value(5, 0..=255, vec![]))])] });
+
+        assert_eq!(state.calculate_universes()[0][0], 5);
     }
 }

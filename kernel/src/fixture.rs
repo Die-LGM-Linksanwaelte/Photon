@@ -1,17 +1,29 @@
-//! # Fixture Engine
+//! # Fixture Module
 //!
-//! This module provides the core actor-based [`FixtureEngine`] responsible for
-//! managing fixture instances, tracking DMX channel reservations across universes,
-//! and processing asynchronous commands (such as spawning, moving, or updating properties).
-#[allow(dead_code)] //TODO Remove as soon as the DMX output uses it
+//! Everything about fixtures and the values users set on them. A dedicated thread, the [`FixtureEngine`], owns all of it
+//! and handles one command after another. It tells the interface what to output.
+//!
+//! ## Key Components
+//! - [`fixture_type`]: The model of a device in one of its DMX modes.
+//! - [`patch`]: All fixtures with their addresses.
+//! - [`programmer`]: The values of each user.
+//! - [`value_selection`]: Finds the channels and functions for a value the user entered.
+//! - [`dmx_values`] and [`dmx_plan`]: Convert the values to DMX for the interface.
+mod custom_type;
 mod dmx_plan;
-#[allow(dead_code)] //TODO Remove as soon as the DMX output uses it
 mod dmx_values;
-mod fixture_engine;
-mod fixture_command;
 #[allow(dead_code)] //TODO Remove as soon as clients can request it
 mod feature_catalog;
-#[allow(dead_code)] //TODO Remove as soon as fixtures use this type instead of the one from common
+mod fixture_command;
+mod fixture_engine;
 pub(crate) mod fixture_type;
+mod patch;
+mod programmer;
+mod value_selection;
 
-pub use fixture_engine::{get_fixture_type, move_fixture, new_fixture, remove_fixture, set_property, list_fixtures, FixtureEngine};
+pub use fixture_command::FixtureSummary;
+pub use fixture_engine::{
+    add_fixture, clear_programmer, define_type, get_fixture_type, list_fixtures, move_fixture, remove_fixture, set_value,
+    FixtureEngine
+};
+pub use programmer::ProgrammerOwner;

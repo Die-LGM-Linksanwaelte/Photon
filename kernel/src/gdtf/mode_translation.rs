@@ -23,7 +23,7 @@ const NO_FEATURE: &str = "NoFeature";
 /// Returns a message for the user if the mode doesn't exist. All other errors would be a bug in the `gdtf-parser` crate,
 /// because it already checks the references inside the GDTF.
 pub fn translate_mode(gdtf: &GdtfFixtureType, mode_name: &str) -> Result<PhotonFixtureType, String> {
-    let mode = gdtf.mode(mode_name).ok_or_else(|| format!("{} has no DMX mode \"{mode_name}\"", gdtf.name))?;
+    let mode = gdtf.mode(mode_name).ok_or_else(|| unknown_mode(gdtf, mode_name))?;
     let mut translator = ModeTranslator { gdtf, instances: gdtf.channels(mode), attributes: Vec::new() };
 
     let mut channels = translator.translate_channels()?;
@@ -37,6 +37,11 @@ pub fn translate_mode(gdtf: &GdtfFixtureType, mode_name: &str) -> Result<PhotonF
         attributes: translator.attributes,
         channels,
     })
+}
+
+fn unknown_mode(gdtf: &GdtfFixtureType, mode_name: &str) -> String {
+    let modes: Vec<_> = gdtf.dmx_modes.modes.iter().map(|mode| mode.name.to_string()).collect();
+    format!("{} has no DMX mode \"{mode_name}\". Available: {}", gdtf.name, modes.join(", "))
 }
 
 struct ModeTranslator<'a> {
@@ -439,6 +444,6 @@ mod tests {
 
     #[test]
     fn unknown_modes_cause_an_error() {
-        assert_eq!(translate("Extended").unwrap_err(), "Bar has no DMX mode \"Extended\"");
+        assert_eq!(translate("Extended").unwrap_err(), "Bar has no DMX mode \"Extended\". Available: Standard");
     }
 }

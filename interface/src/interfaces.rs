@@ -1,5 +1,7 @@
 use crate::artnet::ArtnetInterface;
-use common::fixture::{MAX_CHANNEL, calculate_dmx_values, Fixture};
+use crate::dmx_calculation::OutputState;
+use common::dmx_plan::OutputUpdate;
+use common::fixture::MAX_CHANNEL;
 use std::io;
 use std::net::UdpSocket;
 use std::sync::mpsc::Receiver;
@@ -39,9 +41,8 @@ pub trait DmxInterface {
 ///
 /// # Arguments
 ///
-/// * `data_receiver` - A channel receiver providing tuple updates containing the current
-///   total universe count and the latest snapshot of all active fixtures.
-pub fn dmx_output_loop(data_receiver: Receiver<(usize,Vec<Fixture>)>) -> io::Result<()> {
+/// * `data_receiver` - A channel receiver providing the plan of all channels and their values.
+pub fn dmx_output_loop(data_receiver: Receiver<OutputUpdate>) -> io::Result<()> {
     let socket = UdpSocket::bind("0.0.0.0:0")?;
     socket.set_broadcast(true)?;
 
@@ -50,19 +51,16 @@ pub fn dmx_output_loop(data_receiver: Receiver<(usize,Vec<Fixture>)>) -> io::Res
 
     r_log!(Info,"Starting artnet");
 
-    let mut universe_count: usize = 0;
-    let mut fixtures: Vec<Fixture> = vec![];
+    let mut output = OutputState::default();
 
     loop {
         let start = Instant::now();
 
-        while let Ok((new_count, new_fixtures)) = data_receiver.try_recv() {
-            universe_count = new_count;
-            fixtures = new_fixtures;
+        while let Ok(update) = data_receiver.try_recv() {
+            output.apply(update);
         }
 
-
-        let universes = calculate_dmx_values(universe_count, &fixtures);
+        let universes = output.calculate_universes();
 
         for (universe_index, data) in universes.iter().enumerate() {
             artnet_interface.send_universe(universe_index as u16, data)?;

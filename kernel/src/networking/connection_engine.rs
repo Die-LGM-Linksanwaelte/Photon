@@ -39,6 +39,17 @@ pub(super) struct ClientSession {
     
 }
 
+/// Returns the session of the client if exactly one is connected.
+pub fn single_session() -> Option<SessionID> {
+    let state = SERVER_STATE.read().unwrap();
+    let mut connected = state.iter().filter(|(_, session)| session.active_connection.is_some());
+
+    match (connected.next(), connected.next()) {
+        (Some((token, _)), None) => Some(*token),
+        _ => None,
+    }
+}
+
 /// Broadcasts a graceful shutdown announcement to all currently connected clients.
 ///
 /// Iterates through the global [`SERVER_STATE`] and attempts to dispatch a

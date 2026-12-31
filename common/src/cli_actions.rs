@@ -1,7 +1,7 @@
-use std::collections::HashMap;
 use std::fmt::{Display, Formatter};
 use serde::{Deserialize, Serialize};
-use crate::fixture::{ChannelIndex, ChannelParameter, ChannelValue, FixtureError, PropertyType};
+use crate::attribute_value::ValueInput;
+use crate::fixture::{ChannelInUniverse, FixtureError, FixtureType, FixtureTypeSource};
 
 /// Represents the available command-line interface (CLI) actions that can be dispatched.
 #[derive(Serialize, Deserialize, Debug)]
@@ -9,34 +9,24 @@ pub enum CliAction {
     /// Displays help information.
     Help,
 
-    /// Creates a new custom fixture template type with specific properties.
-    FixtureNew {
-        /// Name of the new fixture type template.
-        name: String,
-        /// Mapping of property types to their respective channel parameters.
-        channels: HashMap<PropertyType, ChannelParameter>,
-    },
+    /// Defines a new fixture type for devices without a GDTF.
+    FixtureNew(FixtureType),
 
-    /// Spawns an instance of a fixture into a specific universe and channel.
+    /// Creates a fixture.
     FixtureAdd {
-        /// Unique name for the fixture instance.
+        /// Unique name for the fixture.
         name: String,
-        /// Name of the registered fixture type template to use.
-        fixture_type_name: String,
-        /// Target DMX universe index.
-        universe: usize,
-        /// Starting DMX channel index within the universe.
-        channel: ChannelIndex,
+        fixture_type: FixtureTypeSource,
+        /// One start address for each DMX break, in ascending order of the breaks.
+        addresses: Vec<ChannelInUniverse>,
     },
 
-    /// Relocates an existing fixture instance to a new universe and/or channel.
+    /// Moves an existing fixture to other addresses.
     FixtureMove {
-        /// Name of the registered fixture instance to move.
+        /// Name of the fixture to move.
         fixture_name: String,
-        /// New target DMX universe index.
-        new_universe: usize,
-        /// New starting DMX channel index.
-        new_channel: ChannelIndex,
+        /// One start address for each DMX break, in ascending order of the breaks.
+        new_addresses: Vec<ChannelInUniverse>,
     },
 
     /// Removes an existing fixture instance.
@@ -45,15 +35,17 @@ pub enum CliAction {
         fixture_name: String,
     },
 
-    /// Updates a specific property value of a fixture.
+    /// Sets an attribute of a fixture in the programmer of the user.
     FixtureSet {
-        /// Name of the target fixture instance.
+        /// Name of the fixture.
         name: String,
-        /// The property type to update.
-        property_type: PropertyType,
-        /// New raw channel value to assign.
-        value: ChannelValue,
+        /// Name of the attribute, regardless of upper and lower case.
+        attribute: String,
+        value: ValueInput,
     },
+
+    /// Removes all values from the programmer of the user.
+    ProgrammerClear,
 
     /// Queries the fixture type name for a given fixture instance.
     FixtureGetType {
@@ -112,21 +104,28 @@ pub enum CliActionResponse {
     UnsupportedCommand
 }
 
+/// Formats start addresses like the user enters them: `[universe].[channel]`, separated by spaces.
+pub fn format_addresses(addresses: &[ChannelInUniverse]) -> String {
+    addresses.iter().map(|(channel, universe)| format!("{universe}.{channel}")).collect::<Vec<_>>().join(" ")
+}
+
 impl Display for CliAction {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
             CliAction::Help =>
                 write!(f, "help"),
-            CliAction::FixtureNew { name, channels } =>
-                write!(f, "new {} {:?}", name, channels),
-            CliAction::FixtureAdd { name, fixture_type_name, universe, channel } =>
-                write!(f, "add {} {} {} {}", name, fixture_type_name, universe, channel),
-            CliAction::FixtureMove { fixture_name, new_universe, new_channel } =>
-                write!(f, "move {} {} {}", fixture_name, new_universe, new_channel),
+            CliAction::FixtureNew(fixture_type) =>
+                write!(f, "new {} {:?}", fixture_type.name, fixture_type.channels),
+            CliAction::FixtureAdd { name, fixture_type, addresses } =>
+                write!(f, "add {} {} {}", name, fixture_type, format_addresses(addresses)),
+            CliAction::FixtureMove { fixture_name, new_addresses } =>
+                write!(f, "move {} {}", fixture_name, format_addresses(new_addresses)),
             CliAction::FixtureRemove { fixture_name } =>
                 write!(f, "remove {}", fixture_name),
-            CliAction::FixtureSet { name, property_type, value } =>
-                write!(f, "set {} {} {}", name, property_type, value),
+            CliAction::FixtureSet { name, attribute, value } =>
+                write!(f, "set {} {} {}", name, attribute, value),
+            CliAction::ProgrammerClear =>
+                write!(f, "clear"),
             CliAction::FixtureGetType {fixture_name} =>
                 write!(f, "type {}", fixture_name),
             CliAction::ImportGdtf { rid_or_path } =>
@@ -148,7 +147,7 @@ impl Display for CliActionResponse {
         match self {
             CliActionResponse::Ack => write!(f, "ack"),
             CliActionResponse::FixtureTypeInfo(type_info) => write!(f, "FixtureTypeInfo {}", type_info),
-            CliActionResponse::FixtureError(e) => write!(f, "FixtureError {:?}", e),
+            CliActionResponse::FixtureError(e) => write!(f, "FixtureError: {}", e),
             CliActionResponse::UnsupportedCommand => write!(f, "Unsupported Command"),
         }
     }

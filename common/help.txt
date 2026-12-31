@@ -2,41 +2,56 @@ COMMANDS:
   help
       Displays this help overview.
 
-  new <type_name> <property> <channel> [<property> <channel> ...]
-      Defines a new fixture type template with the specified channel mappings.
-      
+  new <type_name> <attribute> <channel> [<attribute> <channel> ...]
+      Defines a simple fixture type for a device without a GDTF.
+
       Parameters:
         <type_name>   Name of the fixture type (e.g. "rgb_par", "spot")
-        <property>    Property name (see PROPERTIES below)
+        <attribute>   What the channel controls. Every name is allowed (e.g. Pan, Dimmer, red)
         <channel>     Relative channel offset (0-based)
-        
+
       Fine Channels (16-bit / 32-bit):
-        Append '_f' or '_f1', '_f2', '_f3' to the property name.
+        Append '_f' or '_f1', '_f2', '_f3' to the attribute name.
         (The coarse channel must be defined before its fine channel!)
-        Example: new head pan 0 pan_f 1 tilt 2 tilt_f 3 dimmer 4
+        Example: new head Pan 0 Pan_f 1 Tilt 2 Tilt_f 3 Dimmer 4
 
   add <name> <fixture_type> <universe.start_channel>
-      Creates an instance of a fixture and patches it to a DMX universe.
-      
-      Parameters:
-        <name>            Unique fixture identifier (e.g. "spot1")
-        <fixture_type>    Name of an existing fixture type created via 'new'
-        <universe>        DMX universe index (0-based: 0, 1, ...)
-        
-      Example: add spot1 rgb_par 0.0
+  add <name> <gdtf> <mode> <universe.start_channel> [<universe.start_channel> ...]
+      Creates a fixture and patches it to a DMX universe.
 
-  set <name> <property> <value>
-      Sets the value of a property on a fixture.
-      
+      Parameters:
+        <name>            Unique name of the fixture without a dot (e.g. "spot1")
+        <fixture_type>    Name of a fixture type created via 'new'
+        <gdtf>            Name of an imported GDTF, with or without its manufacturer, or the start of its hash
+        <mode>            Name of a DMX mode of the GDTF
+        <universe>        DMX universe index (0-based: 0, 1, ...)
+        Devices with multiple DMX breaks need a start address for each of them.
+
+      Examples:
+        add spot1 rgb_par 0.0
+        add spot2 "Robin Spot" "Mode 1" 0.20
+
+  move <name> <universe.start_channel> [<universe.start_channel> ...]
+      Moves a fixture to another start address.
+
+  remove <name>
+      Removes a fixture and all of its values.
+
+  set <name> <attribute> <value>
+      Sets an attribute of a fixture in your programmer. Other users have their own programmer.
+
       Parameters:
         <name>        Fixture name
-        <property>    Target property (e.g. "dimmer", "red", "pan")
-        <value>       Value (supports percentage, hexadecimal, or raw integer)
-        
+        <attribute>   Name of the attribute, regardless of upper and lower case (e.g. Dimmer, Pan, Gobo1)
+        <value>       See VALUE FORMATS below
+
       Examples:
-        set spot1 dimmer 100%
-        set spot1 red #FF
-        set spot1 pan 32768
+        set spot1 Dimmer 100%
+        set spot1 Pan 45
+        set spot1 Gobo1 "Gobo 3"
+
+  clear
+      Removes all values from your programmer.
 
   type <fixture_name>
       Prints the fixture type of an existing fixture.
@@ -57,37 +72,22 @@ COMMANDS:
         import gdtf /home/user/Robe Pointe.gdtf
 
   list_gdtfs
-      Lists all imported GDTFs with their manufacturer, name, newest revision and revision ID.
+      Lists all imported GDTFs with their manufacturer, name, newest revision, revision ID and the start of their hash.
+
+  exit [save|discard]
+      Shuts down the kernel. Only possible in the kernel console.
+
+Names with spaces need quotes, for example "Robin Spot".
 
 --------------------------------------------------------------------------------
 VALUE FORMATS (<value>):
   1. Percentage:
-     0% to 100% (e.g. '50%', '100%', '33.3%')
-     Automatically scaled to the full 32-bit value range.
+     0% to 100% of what the attribute can do (e.g. '50%', '100%', '33.3%')
 
-  2. Hexadecimal (prefixed with '#', underscores '_' allowed for readability):
-     #XX       (2 digits, e.g. #FF -> scaled to 32-bit)
-     #XXXX     (4 digits, e.g. #FFFF)
-     #XXXXXX   (6 digits, e.g. #FF0000 -> 24-bit RGB)
-     #XXXXXXXX (8 digits, 32-bit raw value)
+  2. Number:
+     In the unit of the attribute (e.g. '45' or '-12.5' are degrees for Pan).
+     The same as a percentage if the device doesn't define a unit for it.
 
-  3. Integer:
-     Decimal number ranging from 0 to 4294967295 (u32::MAX).
-
---------------------------------------------------------------------------------
-SUPPORTED PROPERTIES (<property>):
-  Color Channels (only ONE color model is allowed per fixture type):
-    RGB:  red, green, blue
-    CMY:  cyan, magenta, yellow
-    HSV:  hue, saturation, value
-
-  Standard Properties:
-    dimmer, shutter, strobe, speed, uv
-    pan, tilt
-    zoom, focus, frost
-    prism, prism-rotation, prism-index
-    gobo, gobo-rotation, gobo-wheel-rotation, gobo-wheel-speed
-    fog-intensity, fog-fan-speed
-
-  Custom Properties:
-    other_<name> (e.g. other_macro)
+  3. Name:
+     A named value of the attribute (e.g. Open, "Gobo 3"). An unknown name lists all available ones.
+     Names that are numbers need quotes (e.g. "3").

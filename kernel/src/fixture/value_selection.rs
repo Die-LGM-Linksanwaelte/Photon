@@ -26,7 +26,7 @@ impl FixtureType {
     pub fn select_values(
         &self, attribute: &str, input: &ValueInput, set_values: &HashMap<ChannelKey, FunctionValue>
     ) -> Result<Vec<(ChannelKey, FunctionValue)>, FixtureError> {
-        if matches!(input, ValueInput::Number(number) | ValueInput::Percent(number) if !number.is_finite()) {
+        if number_of(input).is_some_and(|number| !number.is_finite()) {
             return Err(FixtureError::InvalidNumber);
         }
 
@@ -36,7 +36,7 @@ impl FixtureType {
             .collect();
 
         match input {
-            ValueInput::ChannelSet(name) if values.is_empty() => {
+            ValueInput::ChannelSet { name, .. } if values.is_empty() => {
                 Err(FixtureError::UnknownChannelSet { name: name.clone(), available: self.channel_sets_of(index) })
             }
             _ => Ok(values),
@@ -78,11 +78,11 @@ impl FixtureType {
         match input {
             ValueInput::Number(number) if self.has_physical_values(function) => Some(AttributeValue::Physical(*number)),
             ValueInput::Number(number) | ValueInput::Percent(number) => Some(AttributeValue::Percent(*number)),
-            ValueInput::ChannelSet(name) => {
+            ValueInput::ChannelSet { name, position } => {
                 let sets = &function.channel_sets;
                 sets.iter().find(|set| set.name == *name)
                     .or_else(|| sets.iter().find(|set| is_same(&set.name, name)))
-                    .map(|set| AttributeValue::ChannelSet(set.name.clone()))
+                    .map(|set| AttributeValue::ChannelSet { name: set.name.clone(), position: *position })
             }
         }
     }
@@ -111,6 +111,13 @@ impl FixtureType {
     }
 }
 
+fn number_of(input: &ValueInput) -> Option<f64> {
+    match input {
+        ValueInput::Number(number) | ValueInput::Percent(number) => Some(*number),
+        ValueInput::ChannelSet { position, .. } => *position,
+    }
+}
+
 fn is_same(left: &str, right: &str) -> bool {
     left.to_lowercase() == right.to_lowercase()
 }
@@ -119,7 +126,7 @@ fn is_same(left: &str, right: &str) -> bool {
 mod tests {
     use super::*;
     use crate::fixture::fixture_type::{Attribute, ChannelSet};
-    use AttributeValue::{ChannelSet as Set, Percent, Physical};
+    use AttributeValue::{Percent, Physical};
 
     fn attribute(name: &str, pretty_name: &str, unit: PhysicalUnit) -> Attribute {
         Attribute { name: name.into(), pretty_name: pretty_name.into(), feature_group: None, activation_group: None, unit }
@@ -150,6 +157,10 @@ mod tests {
             functions,
             initial_function: Some(0),
         }
+    }
+
+    fn set(name: &str) -> ValueInput {
+        ValueInput::ChannelSet { name: name.into(), position: None }
     }
 
     /// A head with a gobo wheel and two pixels
@@ -222,10 +233,17 @@ mod tests {
 
     #[test]
     fn channel_sets_decide_the_function() {
-        let set = |name: &str| ValueInput::ChannelSet(name.into());
+        let selected = |input| {
+            let (_, function, value) = select_new("Gobo1", input).unwrap().remove(0);
+            (function, value)
+        };
+        let value = |name: &str, position| AttributeValue::ChannelSet { name: name.into(), position };
 
-        assert_eq!(select_new("Gobo1", set("star")).unwrap(), [("Head".into(), "Select".into(), Set("Star".into()))]);
-        assert_eq!(select_new("Gobo1", set("Moon")).unwrap(), [("Head".into(), "Shake".into(), Set("Moon".into()))]);
+        assert_eq!(selected(set("star")), ("Select".into(), value("Star", None)));
+        assert_eq!(
+            selected(ValueInput::ChannelSet { name: "Moon".into(), position: Some(80.0) }),
+            ("Shake".into(), value("Moon", Some(80.0)))
+        );
         assert_eq!(
             select_new("Gobo1", set("Sun")).unwrap_err().to_string(),
             "There is no value named \"Sun\". Available: Open, Star, Moon"
@@ -235,18 +253,22 @@ mod tests {
     #[test]
     fn channels_keep_their_function_if_possible() {
         let shake = HashMap::from(
-            [head().select_values("Gobo1", &ValueInput::ChannelSet("Moon".into()), &HashMap::new()).unwrap().remove(0)]
+            [head().select_values("Gobo1", &set("Moon"), &HashMap::new()).unwrap().remove(0)]
         );
         let function = |input| select("Gobo1", input, &shake).unwrap().remove(0).1;
 
         assert_eq!(function(ValueInput::Percent(50.0)), "Shake");
-        assert_eq!(function(ValueInput::ChannelSet("Star".into())), "Shake");
-        assert_eq!(function(ValueInput::ChannelSet("Open".into())), "Select");
+        assert_eq!(function(set("Star")), "Shake");
+        assert_eq!(function(set("Open")), "Select");
     }
 
     #[test]
     fn invalid_numbers_are_rejected() {
         assert_eq!(select_new("Pan", ValueInput::Number(f64::NAN)), Err(FixtureError::InvalidNumber));
         assert_eq!(select_new("Pan", ValueInput::Percent(f64::INFINITY)), Err(FixtureError::InvalidNumber));
+
+        let position = Some(f64::NAN);
+        let input = ValueInput::ChannelSet { name: "Star".into(), position };
+        assert_eq!(select_new("Gobo1", input), Err(FixtureError::InvalidNumber));
     }
 }

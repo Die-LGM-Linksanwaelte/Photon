@@ -10,8 +10,12 @@ pub enum AttributeValue {
     Physical(f64),
     /// From 0 to 100 percent of the function. For functions without a useful physical range.
     Percent(f64),
-    /// The name of a channel set, for example `Gobo 3`.
-    ChannelSet(String),
+    /// A named part of the function, for example `Gobo 3`.
+    ChannelSet {
+        name: String,
+        /// From 0 to 100 percent of the channel set, for example the speed of a gobo shake. `None` means its middle.
+        position: Option<f64>,
+    },
 }
 
 /// The value of a channel. The function is necessary, because multiple functions can have the same attribute and the same
@@ -28,8 +32,12 @@ pub enum ValueInput {
     /// In the unit of the attribute, or in percent if it has none.
     Number(f64),
     Percent(f64),
-    /// The name of a channel set, for example `Gobo 3`.
-    ChannelSet(String),
+    /// A named part of the attribute, for example `Gobo 3`.
+    ChannelSet {
+        name: String,
+        /// From 0 to 100 percent of the channel set. `None` means its middle.
+        position: Option<f64>,
+    },
 }
 
 impl Display for ValueInput {
@@ -37,7 +45,8 @@ impl Display for ValueInput {
         match self {
             ValueInput::Number(number) => write!(f, "{number}"),
             ValueInput::Percent(percent) => write!(f, "{percent}%"),
-            ValueInput::ChannelSet(name) => write!(f, "\"{name}\""),
+            ValueInput::ChannelSet { name, position: None } => write!(f, "\"{name}\""),
+            ValueInput::ChannelSet { name, position: Some(position) } => write!(f, "\"{name}\" {position}%"),
         }
     }
 }

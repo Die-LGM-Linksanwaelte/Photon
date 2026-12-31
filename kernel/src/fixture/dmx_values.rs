@@ -146,24 +146,25 @@ impl Function {
         match value {
             AttributeValue::Physical(value) => {
                 let position = (value - self.physical_from) / (self.physical_to - self.physical_from);
-                self.dmx_at(position)
+                dmx_at(&self.dmx_range, position)
             }
-            AttributeValue::Percent(percent) => self.dmx_at(percent / 100.0),
-            AttributeValue::ChannelSet(name) => {
-                self.channel_sets.iter().find(|set| set.name == *name).map(|set| middle_of(&set.dmx_range))
+            AttributeValue::Percent(percent) => dmx_at(&self.dmx_range, percent / 100.0),
+            AttributeValue::ChannelSet { name, position } => {
+                let set = self.channel_sets.iter().find(|set| set.name == *name)?;
+                position.map_or(Some(middle_of(&set.dmx_range)), |percent| dmx_at(&set.dmx_range, percent / 100.0))
             }
         }
     }
+}
 
-    /// The DMX value at a position between 0 (start of the function) and 1 (end of the function).
-    fn dmx_at(&self, position: f64) -> Option<u32> {
-        if !position.is_finite() {
-            return None;
-        }
-
-        let (start, end) = (*self.dmx_range.start(), *self.dmx_range.end());
-        Some(start + (f64::from(end - start) * position.clamp(0.0, 1.0)).round() as u32)
+/// The DMX value at a position between 0 (start of the range) and 1 (end of the range).
+fn dmx_at(range: &RangeInclusive<u32>, position: f64) -> Option<u32> {
+    if !position.is_finite() {
+        return None;
     }
+
+    let (start, end) = (*range.start(), *range.end());
+    Some(start + (f64::from(end - start) * position.clamp(0.0, 1.0)).round() as u32)
 }
 
 /// Channel sets and modes use the middle of their range, like in grandMA3.
@@ -260,12 +261,17 @@ mod tests {
     }
 
     #[test]
-    fn channel_sets_use_their_middle() {
+    fn channel_sets_use_their_middle_or_a_position() {
         let set = ChannelSet { name: "Star".into(), dmx_range: 128..=255, physical_from: 0.0, physical_to: 0.0 };
         let gobo = Function { channel_sets: vec![set], ..function("Gobo", 0..=255, 0) };
 
-        assert_eq!(gobo.to_dmx(&AttributeValue::ChannelSet("Star".into())), Some(191));
-        assert_eq!(gobo.to_dmx(&AttributeValue::ChannelSet("Moon".into())), None);
+        let to_dmx = |name: &str, position| gobo.to_dmx(&AttributeValue::ChannelSet { name: name.into(), position });
+
+        assert_eq!(to_dmx("Star", None), Some(191));
+        assert_eq!(to_dmx("Moon", None), None);
+        for (position, expected) in [(0.0, 128), (25.0, 160), (100.0, 255), (150.0, 255)] {
+            assert_eq!(to_dmx("Star", Some(position)), Some(expected), "{position}");
+        }
     }
 
     #[test]

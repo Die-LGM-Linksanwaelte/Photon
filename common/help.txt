@@ -49,6 +49,7 @@ COMMANDS:
         set spot1 Dimmer 100%
         set spot1 Pan 45
         set spot1 Gobo1 "Gobo 3"
+        set spot1 Gobo1SelectShake "Gobo 3" 80%
 
   clear
       Removes all values from your programmer.
@@ -91,3 +92,5 @@ VALUE FORMATS (<value>):
   3. Name:
      A named value of the attribute (e.g. Open, "Gobo 3"). An unknown name lists all available ones.
      Names that are numbers need quotes (e.g. "3").
+     The middle of the named range is used. A percentage after the name selects another position in it, for example
+     the speed of a gobo shake (e.g. "Gobo 3" 80%).

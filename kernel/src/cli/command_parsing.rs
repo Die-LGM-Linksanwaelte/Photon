@@ -72,6 +72,11 @@ fn parse_cli_string(command: &str) -> Result<CliAction, String> {
         ["set", name, attribute, _] => Ok(CliAction::FixtureSet {
             name: name.to_string(), attribute: attribute.to_string(), value: parse_value(&words[3])?
         }),
+        ["set", name, attribute, channel_set, position] if position.ends_with('%') => Ok(CliAction::FixtureSet {
+            name: name.to_string(),
+            attribute: attribute.to_string(),
+            value: ValueInput::ChannelSet { name: channel_set.to_string(), position: Some(parse_percent(position)?) },
+        }),
         ["set", ..] => Err("Error: \"set\" needs a fixture, an attribute, and a value as arguments. Names with spaces \
             need quotes.".to_string()),
 
@@ -187,22 +192,31 @@ fn new_add_action(name: &str, fixture_type: FixtureTypeSource, addresses: &[&str
 /// Returns an error string if a percentage is invalid.
 fn parse_value(word: &Word) -> Result<ValueInput, String> {
     let text = &word.text;
+    let channel_set = ValueInput::ChannelSet { name: text.clone(), position: None };
+
     if word.is_quoted {
-        return Ok(ValueInput::ChannelSet(text.clone()));
+        return Ok(channel_set);
     }
-    if let Some(percent) = text.strip_suffix('%').and_then(|percent| percent.parse::<f64>().ok()) {
-        return if (0.0..=100.0).contains(&percent) {
-            Ok(ValueInput::Percent(percent))
-        } else {
-            Err(format!("Error: \"{text}\" must be between 0% and 100%"))
-        };
+    if text.strip_suffix('%').is_some_and(|percent| percent.parse::<f64>().is_ok()) {
+        return parse_percent(text).map(ValueInput::Percent);
     }
 
     // Names like "inf" are also valid floats
     Ok(match text.parse::<f64>() {
         Ok(number) if number.is_finite() => ValueInput::Number(number),
-        _ => ValueInput::ChannelSet(text.clone()),
+        _ => channel_set,
     })
+}
+
+/// Parses a percentage with its `%`.
+///
+/// # Errors
+///
+/// Returns an error string if it is no number between 0 and 100.
+fn parse_percent(text: &str) -> Result<f64, String> {
+    text.trim_end_matches('%').parse().ok()
+        .filter(|percent| (0.0..=100.0).contains(percent))
+        .ok_or_else(|| format!("Error: \"{text}\" must be between 0% and 100%"))
 }
 
 /// Parses start addresses formatted as `[universe].[channel]`.
@@ -257,19 +271,23 @@ mod tests {
 
     #[test]
     fn values_can_be_numbers_percentages_and_names() {
+        let set = |name: &str, position| ValueInput::ChannelSet { name: name.into(), position };
+
         for (value, expected) in [
             ("-45.5", ValueInput::Number(-45.5)),
             ("50%", ValueInput::Percent(50.0)),
-            ("Open", ValueInput::ChannelSet("Open".into())),
-            ("inf", ValueInput::ChannelSet("inf".into())),
-            ("\"Gobo 3\"", ValueInput::ChannelSet("Gobo 3".into())),
-            ("\"3\"", ValueInput::ChannelSet("3".into())),
+            ("Open", set("Open", None)),
+            ("inf", set("inf", None)),
+            ("\"Gobo 3\"", set("Gobo 3", None)),
+            ("\"3\"", set("3", None)),
+            ("\"Gobo 3\" 80%", set("Gobo 3", Some(80.0))),
         ] {
             assert_eq!(parse(&format!("set A Pan {value}")), debug(CliAction::FixtureSet {
                 name: "A".into(), attribute: "Pan".into(), value: expected
             }));
         }
         assert_error("set A Pan 101%", "between 0% and 100%");
+        assert_error("set A Gobo1 Open 101%", "between 0% and 100%");
         assert_error("set A Gobo1 Gobo 3", "need quotes");
     }
 

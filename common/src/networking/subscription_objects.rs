@@ -68,3 +68,11 @@ impl fmt::Display for SubscribeTopic {
     }
 }
 
+impl fmt::Display for UpdateMode {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            UpdateMode::OnChange => f.write_str("OnChange"),
+            UpdateMode::Continuous => f.write_str("Continuous"),
+        }
+    }
+}

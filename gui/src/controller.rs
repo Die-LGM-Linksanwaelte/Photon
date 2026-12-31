@@ -22,7 +22,7 @@ use crate::panels::{Tab, TabSaveData};
 use common::logging::LogLevel;
 use common::logging::LogLevel::*;
 use common::networking::messages::{TcpClientMessage, TcpServerMessage, UserRole};
-use common::networking::subscription_objects::{SubscribeTopic, TopicPayload};
+use common::networking::subscription_objects::{SubscribeTopic, TopicPayload, UpdateMode};
 use common::{r_debug_log, r_log};
 use eframe::egui::Color32;
 use egui_dock::DockState;
@@ -75,6 +75,7 @@ pub enum UiEvent {
     SubscribeRequest {
         /// The subscription topic requested.
         topic: SubscribeTopic,
+        update_mode: UpdateMode,
     },
     UnsubscribeRequest {
         topic: SubscribeTopic,
@@ -108,7 +109,7 @@ impl Display for UiEvent {
             UiEvent::SetConnectionState { state } => write!(f, "SetConnectionState: {}", state),
             UiEvent::LogoutRequest => write!(f, "LogoutRequest"),
             UiEvent::DisconnectRequest => write!(f, "DisconnectRequest"),
-            UiEvent::SubscribeRequest { topic } => write!(f, "SubscribeRequest, topic: {}", topic),
+            UiEvent::SubscribeRequest { topic , update_mode } => write!(f, "SubscribeRequest, topic: {}, update_mode: {}", topic, update_mode),
             UiEvent::SaveGuiLayout { path, user_role } => write!(
                 f,
                 "SaveGuiLayout, path: {}, UserRole: {}",
@@ -579,11 +580,11 @@ pub(crate) fn handle_events(
                 *tcp_sender = None;
                 *connection_state = ConnectionState::Disconnected;
             }
-            UiEvent::SubscribeRequest { topic } => {
+            UiEvent::SubscribeRequest { topic , update_mode } => {
                 //TODO: Subscribe Mode hinzufügen
                 let msg = TcpClientMessage::Subscribe {
                     topic: topic.clone(),
-                    update_mode: common::networking::subscription_objects::UpdateMode::OnChange,
+                    update_mode: update_mode.clone(),
                 };
                 if let Some(tcp_sender) = tcp_sender {
                     if let Err(e) = tcp_sender.send(msg) {

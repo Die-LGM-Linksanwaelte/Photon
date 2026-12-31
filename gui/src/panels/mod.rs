@@ -3,13 +3,14 @@
 //! This module defines the core panel types and docking tab structures used by the GUI interface.
 //! It exposes the [`Tab`] enum encapsulating various panel components like [`UniversePanel`] and [`TerminalPanel`].
 
-use std::fmt;
-use std::fmt::{Display, Formatter};
-use eframe::egui;
-use serde::{Deserialize, Serialize};
 use common::logging::LogLevel::Error;
 use common::networking::subscription_objects::SubscribeTopic::DMXConfiguration;
+use common::networking::subscription_objects::UpdateMode;
 use common::r_log;
+use eframe::egui;
+use serde::{Deserialize, Serialize};
+use std::fmt;
+use std::fmt::{Display, Formatter};
 
 /// Module implementing the interactive terminal panel tab.
 pub mod terminal;
@@ -20,14 +21,14 @@ pub mod patch;
 /// Module implementing the canvas page switcher widget (ViewBar).
 pub mod view_bar;
 
-use terminal::TerminalPanel;
-use universe::UniversePanel;
-use patch::PatchPanel;
-use view_bar::ViewBarPanel;
 use crate::controller::{send_ui_event, UiEvent};
 use crate::network::connection_state::SessionState::LoggedIn;
-use crate::network::connection_state::{self, ConnectionState};
+use crate::network::connection_state::ConnectionState;
 use crate::UI_EVENT_SENDER;
+use patch::PatchPanel;
+use terminal::TerminalPanel;
+use universe::UniversePanel;
+use view_bar::ViewBarPanel;
 
 /// Struct to describe in wich modi the widget is allowed to be used
 #[allow(dead_code)]
@@ -147,6 +148,7 @@ impl Tab {
                 if let Some(sender) = UI_EVENT_SENDER.read().unwrap().as_ref() {
                     if let Err(e) = sender.send(UiEvent::SubscribeRequest {
                         topic: DMXConfiguration,
+                        update_mode: UpdateMode::OnChange,
                     }) {
                         r_log!(Error, "Failed to send UiEvent: {}", e);
                     }
@@ -168,9 +170,10 @@ impl Tab {
                     }
                 }
                 Tab::Universe(_) => {
-                    if let Tab::Universe(panel) = self {
+                    if let Tab::Universe(_panel) = self {
                         send_ui_event(UiEvent::SubscribeRequest {
                             topic: DMXConfiguration,
+                            update_mode: UpdateMode::OnChange,
                         });
                     }
                 }

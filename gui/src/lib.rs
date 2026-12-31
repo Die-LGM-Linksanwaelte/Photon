@@ -25,6 +25,7 @@ use std::net::ToSocketAddrs;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{mpsc, LazyLock, OnceLock, RwLock};
+use common::networking::subscription_objects::UpdateMode;
 use virtual_keyboard::{register_keyboard_profile, KeyboardProfile, VirtualKeyboard};
 
 pub mod canvas;
@@ -346,6 +347,7 @@ impl Gui {
                     if ui.button("Universe").clicked() {
                         let event = UiEvent::SubscribeRequest {
                             topic: DMXConfiguration,
+                            update_mode: UpdateMode::OnChange,
                         };
                         if let Err(e) = self.ui_event_sender.send(event) {
                             r_log!(Error, "Failed to send UiEvent: {}", e);
@@ -765,7 +767,7 @@ impl Gui {
                         chosen = Some(Tab::Terminal(panels::terminal::TerminalPanel::new(id, logged_in)));
                     }
                     if ui.button("Universe").clicked() {
-                        let _ = self.ui_event_sender.send(UiEvent::SubscribeRequest { topic: DMXConfiguration });
+                        let _ = self.ui_event_sender.send(UiEvent::SubscribeRequest { topic: DMXConfiguration, update_mode: UpdateMode::OnChange });
                         let id = self.next_tab_id;
                         self.next_tab_id += 1;
                         chosen = Some(Tab::Universe(panels::universe::UniversePanel::new(id)));

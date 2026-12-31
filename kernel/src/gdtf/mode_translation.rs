@@ -209,15 +209,35 @@ fn find_function(channel: &Channel, path: &[String]) -> Result<usize, String> {
 
 /// Sets without a name only mark the end of the previous set, so they are left out.
 fn translate_channel_sets(function: &ChannelFunction, byte_count: u8) -> Result<Vec<ChannelSet>, String> {
-    function.channel_sets.iter()
-        .filter_map(|set| set.name.as_ref().map(|name| (name, set)))
-        .map(|(name, set)| Ok(ChannelSet {
-            name: name.to_string(),
+    let named_sets: Vec<_> = function.channel_sets.iter()
+        .filter_map(|set| set.name.as_ref().map(|name| (name.to_string(), set)))
+        .collect();
+    let names = unique_names(named_sets.iter().map(|(name, _)| name.as_str()).collect());
+
+    names.into_iter().zip(named_sets)
+        .map(|(name, (_, set))| Ok(ChannelSet {
+            name,
             dmx_range: dmx_range(&set.dmx_from, &set.dmx_to, byte_count)?,
             physical_from: *verified(&set.physical_from)?,
             physical_to: *verified(&set.physical_to)?,
         }))
         .collect()
+}
+
+/// Numbers repeated names, because the user chooses channel sets by their name: `Open`, `Open (2)`, `Open (3)`
+fn unique_names(names: Vec<&str>) -> Vec<String> {
+    let mut unique: Vec<String> = Vec::new();
+
+    for (index, name) in names.iter().enumerate() {
+        let is_repeated = names[..index].contains(name);
+        // Skips numbers that the device already uses itself
+        let numbered = (2..).map(|number| format!("{name} ({number})"))
+            .find(|numbered| !names.contains(&numbered.as_str()) && !unique.contains(numbered));
+
+        unique.push(numbered.filter(|_| is_repeated).unwrap_or_else(|| name.to_string()));
+    }
+
+    unique
 }
 
 fn dmx_range(
@@ -400,6 +420,12 @@ mod tests {
             .collect();
 
         assert_eq!(sets, [("Open".into(), 0..=0x0A09), ("Star".into(), 0x0A0A..=0x1413)]);
+    }
+
+    #[test]
+    fn repeated_channel_set_names_are_numbered() {
+        assert_eq!(unique_names(vec!["Open", "Star", "Open", "Open"]), ["Open", "Star", "Open (2)", "Open (3)"]);
+        assert_eq!(unique_names(vec!["Open", "Open", "Open (2)"]), ["Open", "Open (3)", "Open (2)"]);
     }
 
     #[test]

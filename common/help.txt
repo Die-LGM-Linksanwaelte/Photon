@@ -46,6 +46,19 @@ COMMANDS:
   list_fixtures
       Lists fixtures ordered by type and name, with each fixture's universe.start_channel address.
 
+  import gdtf <rid_or_path>
+      Imports a GDTF, so it is available in all projects. Only possible in the kernel console.
+
+      Parameters:
+        <rid_or_path>   Revision ID on GDTF-Share, or the path of a .gdtf file
+
+      Examples:
+        import gdtf 12345
+        import gdtf /home/user/Robe Pointe.gdtf
+
+  list_gdtfs
+      Lists all imported GDTFs with their manufacturer, name, newest revision and revision ID.
+
 --------------------------------------------------------------------------------
 VALUE FORMATS (<value>):
   1. Percentage:

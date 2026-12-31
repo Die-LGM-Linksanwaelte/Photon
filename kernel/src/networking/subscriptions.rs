@@ -1,7 +1,8 @@
 use std::sync::{LazyLock, RwLock};
 use common::networking::messages::{TcpServerMessage, SessionID};
-use common::networking::subscription_objects::{DMXConfigForClientState, SubscribeTopic, TopicPayload, UpdateMode};
+use common::networking::subscription_objects::{DMXConfigForClientState, GdtfList, SubscribeTopic, TopicPayload, UpdateMode};
 use common::networking::subscription_objects::UpdateMode::*;
+use crate::gdtf::list_gdtfs;
 use crate::networking::connection_engine::SERVER_STATE;
 
 /// A globally accessible cache that stores the most recent state of all subscribable topics.
@@ -46,16 +47,8 @@ pub fn add_subscription(token: &SessionID, topic: &SubscribeTopic, update_mode: 
         user_data.subscriptions.push((topic.clone(), update_mode.clone()));
 
         if let Some((sender, _)) = &user_data.active_connection {
-
-            let buffer = &CONTINUOUS_BUFFER.read().unwrap();
-            let payload = match topic {
-                SubscribeTopic::DMXConfiguration => {
-                    TopicPayload::DMXConfiguration(buffer.dmx_config.clone())
-                }
-            };
-
             sender.send(
-                TcpServerMessage::TopicUpdate { data: payload }
+                TcpServerMessage::TopicUpdate { data: current_payload(topic) }
             ).unwrap();
         }
     }
@@ -71,6 +64,29 @@ pub fn remove_subscription(token: &SessionID, topic: &SubscribeTopic) {
     if let Some(user_data) = SERVER_STATE.write().unwrap().get_mut(token) {
         user_data.subscriptions.retain(|(subscribed_topic, _)| subscribed_topic != topic);
     }
+}
+
+/// Returns the latest known state of a topic.
+///
+/// # Arguments
+///
+/// * `topic` - The topic whose data is needed.
+pub fn current_payload(topic: &SubscribeTopic) -> TopicPayload {
+    match topic {
+        SubscribeTopic::DMXConfiguration => {
+            TopicPayload::DMXConfiguration(CONTINUOUS_BUFFER.read().unwrap().dmx_config.clone())
+        }
+        SubscribeTopic::Gdtfs => TopicPayload::Gdtfs(list_gdtfs()),
+    }
+}
+
+/// Sends the list of stored GDTFs to all clients actively listening for changes.
+///
+/// # Arguments
+///
+/// * `data` - All stored GDTFs.
+pub fn on_gdtfs_update(data: GdtfList) {
+    send_updates(TopicPayload::Gdtfs(data), OnChange);
 }
 
 /// Entry point for engine-side DMX configuration changes.

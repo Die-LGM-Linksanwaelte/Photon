@@ -173,6 +173,7 @@ fn main() {
                                                 println!();
                                             }
                                         }
+                                        TopicPayload::Gdtfs(gdtfs) => println!("[Server] Stored GDTFs: {:#?}", gdtfs),
                                     }
                                 }
                                 other_msg => {

@@ -14,6 +14,7 @@
 //! raw input to actionable engine logic.
 //! * **`fixture`**: Contains the foundational lighting models, including DMX channel mappings, fixture profiles
 //! (`fixture_type`), and color management structures.
+//! * **`gdtf`**: Describes the GDTF files stored in the kernel, for example their name, manufacturer and DMX modes.
 //! * **`logging`**: Provides a robust, thread-safe, and asynchronous logging infrastructure with customizable sinks
 //! (e.g., terminal and file output) and distinct severity levels.
 //! * **`networking`**: Outlines the comprehensive TCP communication protocol. This includes session management,
@@ -22,5 +23,6 @@
 pub mod logging;
 
 pub mod fixture;
+pub mod gdtf;
 pub mod networking;
 pub mod cli_actions;

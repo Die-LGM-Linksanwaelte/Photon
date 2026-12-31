@@ -7,7 +7,6 @@
 mod cli;
 mod networking;
 mod fixture;
-#[allow(dead_code, unused_imports)] //TODO Remove as soon as GDTFs can be loaded by the clients and the CLI
 mod gdtf;
 
 use std::io::{self, Write};
@@ -47,6 +46,8 @@ fn main() -> io::Result<()> {
             .expect("Error setting Ctrl-C handler");
     }
 
+
+    gdtf::init_storage(gdtf::GdtfStorage::open_global());
 
     let interface_receiver = fixture::FixtureEngine::spawn().expect("Failed to spawn FixtureEngine");
 

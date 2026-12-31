@@ -13,7 +13,10 @@ use common::fixture::{ChannelIndex, ChannelValue, ChannelParameter, PropertyType
 use common::fixture::ChannelError::{ChannelAlreadyInUse, ChannelOutOfRange, UniverseOutOfRange};
 use common::fixture::FixtureError::{ChannelError, DmxStateDesync, FixtureNameAlreadyInUse, FixtureTypeNameAlreadyInUse, InvalidFixture, InvalidFixtureType, InvalidPropertyType, MissingProperty, MultipleColorOutputTypes};
 use common::r_debug_log;
+use common::gdtf::GdtfDetails;
+use common::networking::import_objects::{FileContent, GdtfSource};
 use crate::fixture;
+use crate::gdtf;
 
 /// Executes a structured [`CliAction`], returning a tuple containing the resulting [`LogLevel`] and a message string.
 ///
@@ -54,6 +57,18 @@ pub(super) fn execute_cli_action(is_kernel: bool, cli_action: &CliAction) -> (Lo
 
         CliAction::ListFixtures => {
             list_fixtures()
+        },
+
+        CliAction::ImportGdtf { rid_or_path } => {
+            if is_kernel {
+                import_gdtf(rid_or_path)
+            } else {
+                (UserError, "Only the kernel console can import by command".to_string())
+            }
+        },
+
+        CliAction::ListGdtfs => {
+            list_gdtfs()
         },
 
         CliAction::Exit {save_changes} => {
@@ -254,6 +269,11 @@ pub(crate) fn execute_implicit_cli_action(cli_action: &CliAction) -> CliActionRe
                 );
             }
             Ack
+        }
+
+        CliAction::ImportGdtf {..} | CliAction::ListGdtfs => {
+            r_debug_log!(Warning, "A client has sent an implicit GDTF-Command. It should use Import or Fetch instead.");
+            UnsupportedCommand
         }
 
         CliAction::Exit {..} => {
@@ -505,6 +525,54 @@ fn list_fixtures() -> (LogLevel, String) {
             format!("Registered fixtures:\n{}", format_fixture_table(&fixtures)),
         )
     }
+}
+
+/// Imports a GDTF from GDTF-Share or from a file on the computer of the kernel. Blocks until it is finished.
+///
+/// # Arguments
+///
+/// * `rid_or_path` - The revision ID on GDTF-Share, or the path of a .gdtf file
+fn import_gdtf(rid_or_path: &str) -> (LogLevel, String) {
+    let source = match rid_or_path.parse::<u64>() {
+        Ok(rid) => GdtfSource::GdtfShare { rid },
+        Err(_) => match std::fs::read(rid_or_path) {
+            Ok(bytes) => GdtfSource::File(FileContent(bytes)),
+            Err(e) => return (UserError, format!("Error: Can't read \"{rid_or_path}\": {e}")),
+        }
+    };
+
+    match gdtf::import_gdtf(source) {
+        Ok(details) => (UserSuccess, format_gdtf_details(&details)),
+        Err(e) => (UserError, format!("Error: {e}")),
+    }
+}
+
+fn format_gdtf_details(details: &GdtfDetails) -> String {
+    let mut output = format!(
+        "Imported {} {}\nModes: {}", details.info.manufacturer, details.info.name, details.modes.join(", ")
+    );
+    for warning in &details.warnings {
+        output.push_str(&format!("\n{}: {}", warning.kind, warning.text));
+    }
+
+    output
+}
+
+/// Lists all imported GDTFs, one per line.
+fn list_gdtfs() -> (LogLevel, String) {
+    let gdtfs = gdtf::list_gdtfs();
+    if gdtfs.is_empty() {
+        return (Info, "No GDTFs imported.".to_string());
+    }
+
+    let mut output = "Imported GDTFs:".to_string();
+    for (_, info) in gdtfs {
+        let revision = info.revision.map_or("no revision".to_string(), |revision| revision.text);
+        let rid = info.rid.map_or(String::new(), |rid| format!(", rid {rid}"));
+        output.push_str(&format!("\n{} {} ({revision}{rid})", info.manufacturer, info.name));
+    }
+
+    (Info, output)
 }
 
 /// Formats fixtures as an aligned table containing their type, name, and start address.

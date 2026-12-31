@@ -427,6 +427,7 @@ pub(crate) fn handle_incoming_network_data(
                     });
                 }
                 TcpServerMessage::TopicUpdate { data } => match data {
+                    TopicPayload::Gdtfs(_) => {} //TODO..
                     TopicPayload::DMXConfiguration(dmx_config) => {
                         if ui_mode == GuiMode::Classic {
                             for (_, tab) in tree.iter_all_tabs_mut() {
@@ -472,6 +473,8 @@ pub(crate) fn handle_incoming_network_data(
                     });
                 }
                 TcpServerMessage::ImplicitCommandOutput { .. } => {} //TODO..
+                TcpServerMessage::ImportFinished { .. } => {} //TODO..
+                TcpServerMessage::FetchResult { .. } => {} //TODO..
                 TcpServerMessage::EditGranted { .. } => {}
                 TcpServerMessage::EditDenied { .. } => {}
                 TcpServerMessage::DropEditAck(_) => {}

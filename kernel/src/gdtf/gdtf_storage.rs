@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use common::logging::LogLevel::Warning;
 use common::r_log;
 use gdtf_parser::{GdtfError, GdtfFile};
-use crate::gdtf::{GdtfHash, GdtfInfo};
+use common::gdtf::{GdtfHash, GdtfInfo};
+use crate::gdtf::gdtf_info::{hash_of, info_of};
 
 /// The folder with all GDTF files, which are named after their [`GdtfHash`].
 ///
@@ -31,7 +32,7 @@ impl GdtfStorage {
     }
 
     /// Opens the given folder and creates it if necessary. Unusable files in it are skipped with a warning.
-    fn open(folder: PathBuf) -> io::Result<Self> {
+    pub fn open(folder: PathBuf) -> io::Result<Self> {
         fs::create_dir_all(&folder)?;
         let mut storage = Self { folder, infos: HashMap::new() };
 
@@ -47,7 +48,9 @@ impl GdtfStorage {
 
     /// Adds the info of a GDTF that is already in the folder.
     fn register(&mut self, path: &Path) {
-        let Some(hash) = path.file_stem().and_then(|name| name.to_str()).and_then(GdtfHash::from_file_name) else {
+        let Some(hash) = path.file_stem().and_then(|name| name.to_str())
+            .and_then(|name| GdtfHash::try_from(name.to_string()).ok())
+        else {
             r_log!(Warning, "Skipped {}: Only imported GDTFs can be used", path.display());
             return;
         };
@@ -63,6 +66,11 @@ impl GdtfStorage {
         self.infos.iter()
     }
 
+    /// The basic data of a single GDTF, or `None` if it isn't stored.
+    pub fn info(&self, hash: &GdtfHash) -> Option<&GdtfInfo> {
+        self.infos.get(hash)
+    }
+
     /// Checks a GDTF file and stores it. Storing the same file again only adds its `rid`, if it was unknown before.
     ///
     /// # Arguments
@@ -76,14 +84,14 @@ impl GdtfStorage {
     /// * [`GdtfStorageError::Io`] - if the file can't be written
     pub fn add(&mut self, bytes: &[u8], rid: Option<u64>) -> Result<(GdtfHash, GdtfFile), GdtfStorageError> {
         let gdtf = GdtfFile::from_bytes(bytes.to_vec())?;
-        let hash = GdtfHash::of(bytes);
+        let hash = hash_of(bytes);
 
         if !self.path_of(&hash, "gdtf").exists() {
             self.write(&hash, "gdtf", bytes)?;
         }
 
         let known_rid = self.infos.get(&hash).and_then(|info| info.rid);
-        let info = GdtfInfo::new(gdtf.fixture_type(), rid.or(known_rid));
+        let info = info_of(gdtf.fixture_type(), rid.or(known_rid));
         self.write_info(&hash, &info)?;
         self.infos.insert(hash.clone(), info);
 
@@ -114,7 +122,7 @@ impl GdtfStorage {
 
     /// Creates a missing or damaged info from the GDTF. Its `rid` is lost, because the GDTF doesn't contain it.
     fn restore_info(&self, hash: &GdtfHash) -> Result<GdtfInfo, GdtfStorageError> {
-        let info = GdtfInfo::new(self.load(hash)?.fixture_type(), None);
+        let info = info_of(self.load(hash)?.fixture_type(), None);
         self.write_info(hash, &info)?;
         Ok(info)
     }
@@ -163,13 +171,27 @@ impl From<io::Error> for GdtfStorageError {
     }
 }
 
+/// Creates a small valid GDTF file with the given name.
+#[cfg(test)]
+pub(crate) fn test_gdtf(name: &str) -> Vec<u8> {
+    let description = format!(r#"<GDTF DataVersion="1.2">
+        <FixtureType Name="{name}" Manufacturer="M" FixtureTypeID="id"><AttributeDefinitions><FeatureGroups/>
+        <Attributes/></AttributeDefinitions><Geometries/><DMXModes/><Revisions>
+        <Revision Text="new" Date="2026-02-01T10:00:00"/><Revision Text="old" Date="2025-01-01T10:00:00"/>
+        </Revisions></FixtureType></GDTF>"#);
+
+    let mut writer = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
+    // Without a fixed time, the same description would result in different files
+    let options = zip::write::SimpleFileOptions::default().last_modified_time(zip::DateTime::default());
+    writer.start_file("description.xml", options).unwrap();
+    io::Write::write_all(&mut writer, description.as_bytes()).unwrap();
+    writer.finish().unwrap().into_inner()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gdtf::GdtfRevision;
-    use std::io::{Cursor, Write};
-    use zip::ZipWriter;
-    use zip::write::SimpleFileOptions;
+    use common::gdtf::GdtfRevision;
 
     /// A storage in its own temporary folder, which gets deleted after the test
     struct TestStorage(GdtfStorage);
@@ -202,26 +224,11 @@ mod tests {
         }
     }
 
-    fn gdtf(name: &str) -> Vec<u8> {
-        let description = format!(r#"<GDTF DataVersion="1.2">
-            <FixtureType Name="{name}" Manufacturer="M" FixtureTypeID="id"><AttributeDefinitions><FeatureGroups/>
-            <Attributes/></AttributeDefinitions><Geometries/><DMXModes/><Revisions>
-            <Revision Text="new" Date="2026-02-01T10:00:00"/><Revision Text="old" Date="2025-01-01T10:00:00"/>
-            </Revisions></FixtureType></GDTF>"#);
-
-        let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
-        // Without a fixed time, the same description would result in different files
-        let options = SimpleFileOptions::default().last_modified_time(zip::DateTime::default());
-        writer.start_file("description.xml", options).unwrap();
-        writer.write_all(description.as_bytes()).unwrap();
-        writer.finish().unwrap().into_inner()
-    }
-
     #[test]
     fn stored_files_can_be_loaded_again() {
         let mut storage = TestStorage::new("load");
-        let (first, _) = storage.0.add(&gdtf("First"), None).unwrap();
-        let (second, _) = storage.0.add(&gdtf("Second"), None).unwrap();
+        let (first, _) = storage.0.add(&test_gdtf("First"), None).unwrap();
+        let (second, _) = storage.0.add(&test_gdtf("Second"), None).unwrap();
 
         assert_eq!(storage.0.load(&first).unwrap().fixture_type().name, "First");
         assert_eq!(storage.0.load(&second).unwrap().fixture_type().name, "Second");
@@ -230,7 +237,7 @@ mod tests {
     #[test]
     fn infos_survive_a_restart() {
         let mut storage = TestStorage::new("restart");
-        let (hash, _) = storage.0.add(&gdtf("Spot"), Some(7)).unwrap();
+        let (hash, _) = storage.0.add(&test_gdtf("Spot"), Some(7)).unwrap();
         // Proves that the info is not read from the GDTF
         fs::write(storage.0.path_of(&hash, "gdtf"), "damaged").unwrap();
         storage.reopen();
@@ -247,8 +254,8 @@ mod tests {
     #[test]
     fn missing_and_damaged_infos_are_restored() {
         let mut storage = TestStorage::new("restore");
-        let (missing, _) = storage.0.add(&gdtf("Missing"), Some(1)).unwrap();
-        let (damaged, _) = storage.0.add(&gdtf("Damaged"), Some(2)).unwrap();
+        let (missing, _) = storage.0.add(&test_gdtf("Missing"), Some(1)).unwrap();
+        let (damaged, _) = storage.0.add(&test_gdtf("Damaged"), Some(2)).unwrap();
         fs::remove_file(storage.0.path_of(&missing, "json")).unwrap();
         fs::write(storage.0.path_of(&damaged, "json"), "{").unwrap();
         storage.reopen();
@@ -262,8 +269,8 @@ mod tests {
     #[test]
     fn unusable_files_are_skipped() {
         let mut storage = TestStorage::new("skip");
-        fs::write(storage.0.folder.join("Robe@Pointe.gdtf"), gdtf("Pointe")).unwrap();
-        fs::write(storage.0.path_of(&GdtfHash::of(b"x"), "gdtf"), "damaged").unwrap();
+        fs::write(storage.0.folder.join("Robe@Pointe.gdtf"), test_gdtf("Pointe")).unwrap();
+        fs::write(storage.0.path_of(&hash_of(b"x"), "gdtf"), "damaged").unwrap();
         storage.reopen();
 
         assert_eq!(storage.0.infos().count(), 0);
@@ -274,7 +281,7 @@ mod tests {
         let mut storage = TestStorage::new("twice");
 
         for (rid, expected) in [(None, None), (Some(7), Some(7)), (None, Some(7))] {
-            let (hash, _) = storage.0.add(&gdtf("Same"), rid).unwrap();
+            let (hash, _) = storage.0.add(&test_gdtf("Same"), rid).unwrap();
             assert_eq!(storage.info(&hash).rid, expected);
         }
 
@@ -293,6 +300,6 @@ mod tests {
     fn missing_files_cause_an_error() {
         let storage = TestStorage::new("missing");
 
-        assert!(matches!(storage.0.load(&GdtfHash::of(b"unknown")), Err(GdtfStorageError::Io(_))));
+        assert!(matches!(storage.0.load(&hash_of(b"unknown")), Err(GdtfStorageError::Io(_))));
     }
 }

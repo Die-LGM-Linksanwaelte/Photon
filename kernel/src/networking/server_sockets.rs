@@ -9,12 +9,15 @@ use std::time::Duration;
 use rand::{RngExt};
 use common::{r_log, r_debug_log};
 use common::logging::LogLevel::*;
+use common::networking::fetch_objects::{FetchPayload, FetchTopic};
+use common::networking::import_objects::{ImportRequest, ImportResult};
 use common::networking::messages::{HandshakeRequest, HandshakeResponse, SessionID, TcpClientMessage, TcpServerMessage};
 use common::networking::messages::TcpServerMessage::{CommandOutput, ImplicitCommandOutput, LogoutOk};
 use common::networking::subscription_objects::UpdateMode;
 use crate::networking::connection_engine::{ClientSession, ConnectionID, NEXT_CONNECTION_ID, SERVER_STATE};
 use crate::networking::message_reader::{read_message, MAX_MESSAGE_SIZE_LOGGED_IN, MAX_MESSAGE_SIZE_LOGGED_OUT};
-use crate::networking::subscriptions::{add_subscription, remove_subscription};
+use crate::networking::subscriptions::{add_subscription, current_payload, remove_subscription};
+use crate::gdtf::{gdtf_details, import_gdtf};
 use crate::cli::run_command;
 use crate::cli::execute_implicit_cli_action;
 
@@ -213,7 +216,7 @@ fn read_thread(stream: &mut TcpStream, connection_id: ConnectionID, tx_channel: 
             TcpClientMessage::Logout => { unreachable!() },
 
             _ => {
-                if let Some(response) = handle_messages(msg, connection_id, token.unwrap()) {
+                if let Some(response) = handle_messages(msg, connection_id, token.unwrap(), tx_channel) {
                     if let Err(e) = tx_channel.send(response) {
                         r_log!(Error,"[Conn {}] Got error while sending response to channel: {}", connection_id, e);
                     }
@@ -450,7 +453,10 @@ fn update_login_status(
 /// * `msg`           - The deserialized command.
 /// * `connection_id` - The unique identifier of the active connection.
 /// * `token`         - The verified session identifier of the caller.
-fn handle_messages(msg: TcpClientMessage, connection_id: ConnectionID, token: SessionID) -> Option<TcpServerMessage> {
+/// * `tx_channel`    - The message sender channel for answers that take longer.
+fn handle_messages(
+    msg: TcpClientMessage, connection_id: ConnectionID, token: SessionID, tx_channel: &Sender<TcpServerMessage>
+) -> Option<TcpServerMessage> {
     match msg {
         TcpClientMessage::Login {..} | TcpClientMessage::Logout | TcpClientMessage::Relogin {..} => unreachable!(),
 
@@ -467,6 +473,19 @@ fn handle_messages(msg: TcpClientMessage, connection_id: ConnectionID, token: Se
         TcpClientMessage::Unsubscribe { topic } => {
             remove_subscription(&token, &topic);
             r_log!(Info, "[Conn {}] Client unsubscribed from {}.", connection_id, topic);
+            None
+        }
+
+        TcpClientMessage::Fetch { topic, response_id } => {
+            Some(TcpServerMessage::FetchResult { result: fetch(&topic), response_id })
+        }
+
+        TcpClientMessage::Import { request, response_id } => {
+            let tx_channel = tx_channel.clone();
+            thread::spawn(move || {
+                let result = run_import(request, connection_id);
+                let _ = tx_channel.send(TcpServerMessage::ImportFinished { result, response_id });
+            });
             None
         }
 
@@ -504,11 +523,46 @@ fn handle_messages(msg: TcpClientMessage, connection_id: ConnectionID, token: Se
     }
 }
 
+/// Collects the data a client requested once.
+///
+/// # Arguments
+///
+/// * `topic` - The requested data.
+fn fetch(topic: &FetchTopic) -> Result<FetchPayload, String> {
+    match topic {
+        FetchTopic::Current(topic) => Ok(FetchPayload::Current(current_payload(topic))),
+        FetchTopic::GdtfDetails { hash } => gdtf_details(hash).map(FetchPayload::GdtfDetails),
+    }
+}
+
+/// Executes an import and logs its result. Can take a while, so it must not run in the read thread.
+///
+/// # Arguments
+///
+/// * `request`       - What should be imported.
+/// * `connection_id` - The unique identifier of the active connection.
+fn run_import(request: ImportRequest, connection_id: ConnectionID) -> Result<ImportResult, String> {
+    let result = match request {
+        ImportRequest::Gdtf(source) => import_gdtf(source).map(ImportResult::Gdtf),
+    };
+
+    match &result {
+        Ok(ImportResult::Gdtf(gdtf)) => {
+            r_log!(UserSuccess, "[Conn {}] Imported {} {}", connection_id, gdtf.info.manufacturer, gdtf.info.name);
+        }
+        Err(e) => r_log!(UserError, "[Conn {}] Import failed: {}", connection_id, e),
+    }
+
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use common::networking::import_objects::{FileContent, GdtfSource};
     use common::networking::messages::{get_protocol_version, UserRole};
-    use common::networking::subscription_objects::SubscribeTopic;
+    use common::networking::subscription_objects::{SubscribeTopic, TopicPayload};
+    use crate::gdtf::{init_storage, test_gdtf, GdtfStorage};
     use crate::networking::on_dmx_config_update;
     use serde::Serialize;
     use serde::de::DeserializeOwned;
@@ -604,5 +658,80 @@ mod tests {
         login(&mut client);
         send(&mut client, &large_message);
         assert!(matches!(receive(&mut client), CommandOutput { response_id: 7, .. }));
+    }
+
+    fn fetch_from_kernel(client: &mut TcpStream, topic: FetchTopic) -> Result<FetchPayload, String> {
+        send(client, &TcpClientMessage::Fetch { topic, response_id: 5 });
+        match receive(client) {
+            TcpServerMessage::FetchResult { result, response_id: 5 } => result,
+            other => panic!("Expected FetchResult, got {other:?}"),
+        }
+    }
+
+    fn fetch_gdtf_names(client: &mut TcpStream) -> Vec<String> {
+        match fetch_from_kernel(client, FetchTopic::Current(SubscribeTopic::Gdtfs)) {
+            Ok(FetchPayload::Current(payload)) => gdtf_names(payload),
+            other => panic!("Expected the GDTFs, got {other:?}"),
+        }
+    }
+
+    fn receive_gdtf_names(client: &mut TcpStream) -> Vec<String> {
+        match receive(client) {
+            TcpServerMessage::TopicUpdate { data } => gdtf_names(data),
+            other => panic!("Expected TopicUpdate, got {other:?}"),
+        }
+    }
+
+    fn gdtf_names(payload: TopicPayload) -> Vec<String> {
+        match payload {
+            TopicPayload::Gdtfs(gdtfs) => gdtfs.into_iter().map(|(_, info)| info.name).collect(),
+            other => panic!("Expected the GDTFs, got {other:?}"),
+        }
+    }
+
+    fn import(client: &mut TcpStream, bytes: Vec<u8>) {
+        let request = ImportRequest::Gdtf(GdtfSource::File(FileContent(bytes)));
+        send(client, &TcpClientMessage::Import { request, response_id: 3 });
+    }
+
+    fn receive_import_result(client: &mut TcpStream) -> Result<ImportResult, String> {
+        match receive(client) {
+            TcpServerMessage::ImportFinished { result, response_id: 3 } => result,
+            other => panic!("Expected ImportFinished, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn gdtfs_can_be_imported_and_fetched() {
+        let folder = std::env::temp_dir().join(format!("photon-{}-import", std::process::id()));
+        init_storage(GdtfStorage::open(folder.clone()));
+        let mut client = connect();
+        login(&mut client);
+        let mut subscriber = connect();
+        login(&mut subscriber);
+        send(&mut subscriber, &TcpClientMessage::Subscribe {
+            topic: SubscribeTopic::Gdtfs, update_mode: UpdateMode::OnChange
+        });
+        assert!(receive_gdtf_names(&mut subscriber).is_empty());
+
+        import(&mut client, b"no gdtf".to_vec());
+        assert!(receive_import_result(&mut client).unwrap_err().contains("Invalid GDTF"));
+        assert!(fetch_gdtf_names(&mut client).is_empty());
+
+        import(&mut client, test_gdtf("Spot"));
+        let ImportResult::Gdtf(details) = receive_import_result(&mut client).unwrap();
+        assert_eq!(details.info.name, "Spot");
+        assert_eq!(fetch_gdtf_names(&mut client), ["Spot"]);
+        assert_eq!(receive_gdtf_names(&mut subscriber), ["Spot"]);
+
+        match fetch_from_kernel(&mut client, FetchTopic::GdtfDetails { hash: details.hash.clone() }) {
+            Ok(FetchPayload::GdtfDetails(fetched)) => assert_eq!(fetched, details),
+            other => panic!("Expected the details, got {other:?}"),
+        }
+        let unknown_hash = "0".repeat(64).try_into().unwrap();
+        let error = fetch_from_kernel(&mut client, FetchTopic::GdtfDetails { hash: unknown_hash }).unwrap_err();
+        assert!(error.contains("There is no GDTF"));
+
+        std::fs::remove_dir_all(folder).unwrap();
     }
 }

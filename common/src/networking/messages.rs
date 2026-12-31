@@ -3,6 +3,8 @@ use std::fmt::Formatter;
 use serde::{Deserialize, Serialize};
 use crate::logging::LogLevel;
 use crate::cli_actions::{CliAction, CliActionResponse};
+use crate::networking::fetch_objects::{FetchPayload, FetchTopic};
+use crate::networking::import_objects::{ImportRequest, ImportResult};
 use crate::networking::subscription_objects::{SubscribeTopic, UpdateMode, TopicPayload};
 
 /// Unique identifier for an active client session.
@@ -56,6 +58,19 @@ pub enum TcpClientMessage {
     /// Request to stop receiving updates for a specific topic.
     Unsubscribe {
         topic: SubscribeTopic,
+    },
+
+    /// Requests data once, without subscribing to it. The answer is a [`FetchResult`](TcpServerMessage::FetchResult).
+    Fetch {
+        topic: FetchTopic,
+        response_id: u32
+    },
+
+    /// Imports something into the kernel. The answer is an [`ImportFinished`](TcpServerMessage::ImportFinished), which
+    /// can take a while.
+    Import {
+        request: ImportRequest,
+        response_id: u32
     },
 
     /// Submits a raw CLI string for the server to parse and execute.
@@ -113,6 +128,18 @@ pub enum TcpServerMessage {
     /// Contains the structured response of an implicit (pre-parsed) command execution.
     ImplicitCommandOutput {
         answer: CliActionResponse,
+        response_id: u32
+    },
+
+    /// Contains the result of an [`Import`](TcpClientMessage::Import), or the reason why it failed.
+    ImportFinished {
+        result: Result<ImportResult, String>,
+        response_id: u32
+    },
+
+    /// Contains the data requested by a [`Fetch`](TcpClientMessage::Fetch), or the reason why it isn't available.
+    FetchResult {
+        result: Result<FetchPayload, String>,
         response_id: u32
     },
 

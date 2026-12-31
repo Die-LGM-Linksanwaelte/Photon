@@ -64,6 +64,18 @@ pub enum CliAction {
     /// Lists all registered fixtures.
     ListFixtures,
 
+    /// Imports a GDTF file into the kernel.
+    ///
+    /// **Note:** This command can only be executed within the kernel console, because the path belongs to its computer.
+    /// Clients use [`Import`](crate::networking::messages::TcpClientMessage::Import) instead.
+    ImportGdtf {
+        /// The revision ID on GDTF-Share or the path of a .gdtf file.
+        rid_or_path: String,
+    },
+
+    /// Lists all GDTFs stored in the kernel.
+    ListGdtfs,
+
     /// Shuts down the application, optionally saving configuration changes.
     ///
     /// **Behavior based on `save_changes`:**
@@ -117,6 +129,10 @@ impl Display for CliAction {
                 write!(f, "set {} {} {}", name, property_type, value),
             CliAction::FixtureGetType {fixture_name} =>
                 write!(f, "type {}", fixture_name),
+            CliAction::ImportGdtf { rid_or_path } =>
+                write!(f, "import gdtf {}", rid_or_path),
+            CliAction::ListGdtfs =>
+                write!(f, "list_gdtfs"),
             CliAction::Exit {save_changes} =>
                 write!(f, "exit {:?}", save_changes),
             CliAction::OtherCommands {command} =>

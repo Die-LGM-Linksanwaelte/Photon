@@ -4,14 +4,16 @@
 //! them in a global folder, which all projects share.
 //!
 //! ## Key Components
+//! - [`import_gdtf`]: Checks and stores a GDTF, which was sent by a client or gets downloaded from GDTF-Share.
+//! - [`list_gdtfs`]: The basic data of all stored GDTFs.
+//! - [`gdtf_details`]: The DMX modes and warnings of a stored GDTF.
 //! - [`GdtfStorage`]: The folder with all GDTF files.
-//! - [`GdtfInfo`]: The basic data of a GDTF file, for example its name and manufacturer.
-//! - [`GdtfHash`]: Identifies a GDTF file by its content.
 
-mod gdtf_hash;
+mod gdtf_import;
 mod gdtf_info;
 mod gdtf_storage;
 
-pub use gdtf_hash::GdtfHash;
-pub use gdtf_info::{GdtfInfo, GdtfRevision};
-pub use gdtf_storage::{GdtfStorage, GdtfStorageError};
+pub use gdtf_import::{gdtf_details, import_gdtf, init_storage, list_gdtfs};
+pub use gdtf_storage::GdtfStorage;
+#[cfg(test)]
+pub(crate) use gdtf_storage::test_gdtf;

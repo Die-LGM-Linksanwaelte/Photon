@@ -97,6 +97,18 @@ fn parse_cli_string(command_string: String) -> Result<CliAction,String> {
             Ok(CliAction::ListFixtures)
         }
 
+        Some("list_gdtfs") if arg_count == 0 => {
+            Ok(CliAction::ListGdtfs)
+        }
+
+        Some("import") if arg_count >= 2 => {
+            parse_import(line_iter)
+        }
+
+        Some("import") => {
+            Err("Error: \"import\" needs a type (gdtf) and a revision ID or a path as arguments".to_string())
+        }
+
         Some("exit") if arg_count <= 1 => {
             parse_exit(line_iter)
         },
@@ -283,6 +295,22 @@ fn parse_get_type(mut args: SplitAsciiWhitespace) -> Result<CliAction,String> {
     Ok(CliAction::FixtureGetType {
         fixture_name,
     })
+}
+
+/// Parses arguments to construct a [`CliAction::ImportGdtf`] instance. The path can contain single spaces.
+///
+/// # Arguments
+///
+/// * `args` - Iterator over the remaining whitespace-separated arguments
+///
+/// # Errors
+///
+/// Returns an error string if the type can't be imported.
+fn parse_import(mut args: SplitAsciiWhitespace) -> Result<CliAction, String> {
+    match args.next() {
+        Some("gdtf") => Ok(CliAction::ImportGdtf { rid_or_path: args.collect::<Vec<_>>().join(" ") }),
+        other => Err(format!("Error: \"{}\" can't be imported. Use 'gdtf'.", other.unwrap_or_default())),
+    }
 }
 
 /// Parses arguments to construct an [`CliAction::Exit`] instance.

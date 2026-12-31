@@ -158,22 +158,25 @@ impl Tab {
     }
 
     pub fn on_open(&mut self, connection_state: ConnectionState) {
-        //TODO action when tabs get opened by the window layout manager an therefore need a single update from kernel/ activation
-        match self {
-            Tab::Terminal(_) => {
-                if (connection_state
-                    == ConnectionState::Connected {
-                        session_state: (LoggedIn),
-                    })
-                {
+        if (connection_state == ConnectionState::Connected {
+            session_state: (LoggedIn)})
+        {
+            match self {
+                Tab::Terminal(_) => {
                     if let Tab::Terminal(panel) = self {
                         panel.is_active = true;
                     }
                 }
+                Tab::Universe(_) => {
+                    if let Tab::Universe(panel) = self {
+                        send_ui_event(UiEvent::SubscribeRequest {
+                            topic: DMXConfiguration,
+                        });
+                    }
+                }
+                Tab::Patch(_) => {}
+                _ => {}
             }
-            Tab::Universe(_) => {}
-            Tab::Patch(_) => {}
-            _ => {}
         }
     }
 

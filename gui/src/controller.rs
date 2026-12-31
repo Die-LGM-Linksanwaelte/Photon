@@ -532,11 +532,8 @@ pub(crate) fn handle_events(
             UiEvent::SetConnectionState { state } => {
                 r_log!(Info, "New ConnectionState: {}", state);
                 for (_, tab) in tree.iter_all_tabs_mut() {
-                    if state
-                        == (ConnectionState::Connected {
-                            session_state: LoggedIn,
-                        })
-                    {
+                    if state == (ConnectionState::Connected {
+                            session_state: LoggedIn}) {
                         tab.on_connect();
                     }
                     if let Tab::Terminal(panel) = tab {
@@ -583,6 +580,7 @@ pub(crate) fn handle_events(
                 *connection_state = ConnectionState::Disconnected;
             }
             UiEvent::SubscribeRequest { topic } => {
+                //TODO: Subscribe Mode hinzufügen
                 let msg = TcpClientMessage::Subscribe {
                     topic: topic.clone(),
                     update_mode: common::networking::subscription_objects::UpdateMode::OnChange,

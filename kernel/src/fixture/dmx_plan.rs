@@ -6,51 +6,53 @@ use common::fixture::{ChannelInUniverse, ChannelIndex, MAX_CHANNEL};
 use crate::fixture::dmx_values::ResolvedValue;
 use crate::fixture::fixture_type::{Channel, FixtureType, RelationKind};
 
-impl FixtureType {
-    /// Plans all channels of one fixture, in the same order as in the fixture type.
-    ///
-    /// # Arguments
-    ///
-    /// * `first_index`     - The index that the first channel of the fixture gets in the plan
-    /// * `start_addresses` - The start address for each DMX break. Channels of missing breaks have no output
-    /// * `set_values`      - The values that decide which mode is active, and therefore which defaults are used
-    pub fn plan_channels(
-        &self, first_index: usize, start_addresses: &BTreeMap<u32, ChannelInUniverse>,
-        set_values: &HashMap<ChannelKey, FunctionValue>
-    ) -> Vec<PlannedChannel> {
-        self.resolve_values(set_values).into_iter().enumerate()
+/// Everything about a fixture that is necessary to plan its output.
+pub struct PlanInput<'a> {
+    pub fixture_type: &'a FixtureType,
+    /// The index of the first channel of the fixture in the plan.
+    pub first_index: usize,
+    /// The start address of each DMX break. Channels of missing breaks have no output.
+    pub start_addresses: &'a BTreeMap<u32, ChannelInUniverse>,
+    /// For a plan, these values decide which modes are active, and therefore which defaults are used. For a layer, they are
+    /// the values of a single source, for example of a programmer.
+    pub set_values: &'a HashMap<ChannelKey, FunctionValue>,
+}
+
+/// Plans all channels of one fixture, in the same order as in the fixture type.
+impl From<PlanInput<'_>> for Vec<PlannedChannel> {
+    fn from(input: PlanInput) -> Self {
+        input.fixture_type.resolve_values(input.set_values).into_iter().enumerate()
             .map(|(index, resolved)| PlannedChannel {
-                addresses: self.channels[index].addresses(start_addresses),
-                default: self.plan_value(first_index, index, resolved.default),
+                addresses: input.fixture_type.channels[index].addresses(input.start_addresses),
+                default: input.plan_value(index, resolved.default),
             })
             .collect()
     }
+}
 
-    /// Plans the values that were set on one fixture. Channels without a usable value are left out.
-    ///
-    /// # Arguments
-    ///
-    /// * `first_index` - The index of the first channel of the fixture in the plan
-    /// * `set_values`  - The values of a single source, for example of the programmer of one user
-    pub fn plan_values(&self, first_index: usize, set_values: &HashMap<ChannelKey, FunctionValue>) -> ValueLayer {
-        self.channels.iter().enumerate()
+/// Plans the values that were set on one fixture. Channels without a usable value are left out.
+impl From<PlanInput<'_>> for ValueLayer {
+    fn from(input: PlanInput) -> Self {
+        input.fixture_type.channels.iter().enumerate()
             .filter_map(|(index, channel)| {
-                let value = channel.set_value(set_values)?;
-                Some((first_index + index, self.plan_value(first_index, index, value)))
+                let value = channel.set_value(input.set_values)?;
+                Some((input.first_index + index, input.plan_value(index, value)))
             })
             .collect()
     }
+}
 
-    fn plan_value(&self, first_index: usize, channel: usize, resolved: ResolvedValue) -> PlannedValue {
-        let function = resolved.function.map(|function| &self.channels[channel].functions[function]);
+impl PlanInput<'_> {
+    fn plan_value(&self, channel: usize, resolved: ResolvedValue) -> PlannedValue {
+        let function = resolved.function.map(|function| &self.fixture_type.channels[channel].functions[function]);
 
         PlannedValue {
             value: resolved.value,
             range: function.map_or(resolved.value..=resolved.value, |function| function.dmx_range.clone()),
-            masters: self.relations.iter()
+            masters: self.fixture_type.relations.iter()
                 .filter(|relation| relation.kind == RelationKind::Multiply)
                 .filter(|relation| relation.follower == channel && Some(relation.follower_function) == resolved.function)
-                .map(|relation| first_index + relation.master)
+                .map(|relation| self.first_index + relation.master)
                 .collect(),
         }
     }
@@ -118,6 +120,19 @@ mod tests {
         }
     }
 
+    fn plan_channels(
+        fixture_type: &FixtureType, first_index: usize, start_addresses: &BTreeMap<u32, ChannelInUniverse>,
+        set_values: &HashMap<ChannelKey, FunctionValue>
+    ) -> Vec<PlannedChannel> {
+        PlanInput { fixture_type, first_index, start_addresses, set_values }.into()
+    }
+
+    fn plan_values(
+        fixture_type: &FixtureType, first_index: usize, set_values: &HashMap<ChannelKey, FunctionValue>
+    ) -> ValueLayer {
+        PlanInput { fixture_type, first_index, start_addresses: &BTreeMap::new(), set_values }.into()
+    }
+
     fn set(channel: &str, function: &str, percent: f64) -> HashMap<ChannelKey, FunctionValue> {
         HashMap::from([(
             ChannelKey { geometry_path: vec!["Base".into()], name: channel.into() },
@@ -130,7 +145,7 @@ mod tests {
     #[test]
     fn addresses_depend_on_the_break_and_continue_in_the_next_universe() {
         let starts = BTreeMap::from([(1, (511, 2)), (2, (9, 0))]);
-        let addresses: Vec<_> = color_type().plan_channels(0, &starts, &HashMap::new()).into_iter()
+        let addresses: Vec<_> = plan_channels(&color_type(), 0, &starts, &HashMap::new()).into_iter()
             .map(|channel| channel.addresses)
             .collect();
 
@@ -139,7 +154,7 @@ mod tests {
 
     #[test]
     fn channels_of_missing_breaks_have_no_output() {
-        let channels = color_type().plan_channels(0, &BTreeMap::from([(1, (0, 0))]), &HashMap::new());
+        let channels = plan_channels(&color_type(), 0, &BTreeMap::from([(1, (0, 0))]), &HashMap::new());
 
         assert!(channels[2].addresses.is_empty());
         assert_eq!(channels[2].default.value, 3);
@@ -147,7 +162,7 @@ mod tests {
 
     #[test]
     fn defaults_and_masters_use_the_indices_of_the_plan() {
-        let channels = color_type().plan_channels(10, &BTreeMap::new(), &HashMap::new());
+        let channels = plan_channels(&color_type(), 10, &BTreeMap::new(), &HashMap::new());
 
         assert_eq!(channels[0].default, PlannedValue { value: 0, range: 0..=999, masters: vec![11] });
         assert_eq!(channels[1].default, PlannedValue { value: 7, range: 0..=u32::MAX, masters: vec![] });
@@ -155,7 +170,7 @@ mod tests {
 
     #[test]
     fn defaults_stay_the_default_if_a_value_is_set() {
-        let channels = color_type().plan_channels(0, &BTreeMap::new(), &set("Red", "Red", 100.0));
+        let channels = plan_channels(&color_type(), 0, &BTreeMap::new(), &set("Red", "Red", 100.0));
 
         assert_eq!(channels[0].default.value, 0);
     }
@@ -167,22 +182,22 @@ mod tests {
         fixture_type.channels[0].functions[0].mode_condition = condition(0..=127);
         fixture_type.channels[0].functions[1].mode_condition = condition(128..=255);
 
-        let channels = fixture_type.plan_channels(0, &BTreeMap::new(), &set("Fan", "Fan", 100.0));
+        let channels = plan_channels(&fixture_type, 0, &BTreeMap::new(), &set("Fan", "Fan", 100.0));
 
         assert_eq!(channels[0].default, PlannedValue { value: 1000, range: 1000..=65535, masters: vec![] });
     }
 
     #[test]
     fn layers_only_contain_set_values() {
-        let layer = color_type().plan_values(10, &set("Red", "Red", 100.0));
+        let layer = plan_values(&color_type(), 10, &set("Red", "Red", 100.0));
 
         assert_eq!(layer, HashMap::from([(10, PlannedValue { value: 999, range: 0..=999, masters: vec![11] })]));
-        assert!(color_type().plan_values(10, &set("Red", "Unknown", 100.0)).is_empty());
+        assert!(plan_values(&color_type(), 10, &set("Red", "Unknown", 100.0)).is_empty());
     }
 
     #[test]
     fn override_relations_have_no_effect() {
-        let layer = color_type().plan_values(0, &set("Red", "Macro", 0.0));
+        let layer = plan_values(&color_type(), 0, &set("Red", "Macro", 0.0));
 
         assert_eq!(layer[&0], PlannedValue { value: 1000, range: 1000..=65535, masters: vec![] });
     }

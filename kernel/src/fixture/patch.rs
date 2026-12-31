@@ -1,11 +1,17 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::sync::Arc;
-use common::dmx_plan::{DmxPlan, ValueLayer};
+use std::sync::{Arc, LazyLock};
+use common::attribute_value::FunctionValue;
+use common::dmx_plan::{DmxPlan, PlannedChannel, ValueLayer};
+use common::feature_catalog::ChannelKey;
 use common::fixture::{ChannelInUniverse, FixtureError, PropertyType, SimplePropertyType, MAX_CHANNEL, MAX_UNIVERSE};
 use common::networking::subscription_objects::{DMXConfigForClientState, DMXConfigurationForClient};
+use crate::fixture::dmx_plan::PlanInput;
 use crate::fixture::fixture_type::{Channel, FixtureType};
 use crate::fixture::programmer::FixtureValues;
+
+/// Used for all fixtures without values
+static NO_VALUES: LazyLock<HashMap<ChannelKey, FunctionValue>> = LazyLock::new(HashMap::new);
 
 /// Identifies a fixture inside of the kernel. It never changes, even if the fixture gets another name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -187,31 +193,26 @@ impl Patch {
     ///
     /// * `set_values` - The values that decide which modes are active, and therefore which defaults are used
     pub fn plan(&self, set_values: &FixtureValues) -> DmxPlan {
-        let no_values = HashMap::new();
-        let channels = self.fixtures_with_index()
-            .flat_map(|(first_index, id, fixture)| {
-                let values = set_values.get(&id).unwrap_or(&no_values);
-                fixture.fixture_type.plan_channels(first_index, &fixture.start_addresses, values)
-            })
-            .collect();
-
-        DmxPlan { channels }
+        self.plan_inputs(set_values).flat_map(Vec::<PlannedChannel>::from).collect()
     }
 
     /// Plans the values of a single source. They belong to the current [`Patch::plan`].
     pub fn plan_values(&self, values: &FixtureValues) -> ValueLayer {
-        self.fixtures_with_index()
-            .filter_map(|(first_index, id, fixture)| Some((first_index, fixture, values.get(&id)?)))
-            .flat_map(|(first_index, fixture, values)| fixture.fixture_type.plan_values(first_index, values))
-            .collect()
+        self.plan_inputs(values).flat_map(ValueLayer::from).collect()
     }
 
-    /// All fixtures with the index of their first channel in the plan
-    fn fixtures_with_index(&self) -> impl Iterator<Item = (usize, FixtureId, &Fixture)> {
+    /// All fixtures with their position in the plan and their values
+    fn plan_inputs<'a>(&'a self, values: &'a FixtureValues) -> impl Iterator<Item = PlanInput<'a>> {
         self.fixtures.iter().scan(0, |next_index, (id, fixture)| {
             let first_index = *next_index;
             *next_index += fixture.fixture_type.channels.len();
-            Some((first_index, *id, fixture))
+
+            Some(PlanInput {
+                fixture_type: &fixture.fixture_type,
+                first_index,
+                start_addresses: &fixture.start_addresses,
+                set_values: values.get(id).unwrap_or(&NO_VALUES),
+            })
         })
     }
 

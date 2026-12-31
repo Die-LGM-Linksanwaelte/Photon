@@ -14,6 +14,12 @@ pub struct DmxPlan {
     pub channels: Vec<PlannedChannel>,
 }
 
+impl FromIterator<PlannedChannel> for DmxPlan {
+    fn from_iter<T: IntoIterator<Item = PlannedChannel>>(channels: T) -> Self {
+        Self { channels: channels.into_iter().collect() }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlannedChannel {
     /// From coarse to fine. Empty if the channel has no output, because it is virtual or not patched.

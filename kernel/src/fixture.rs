@@ -3,6 +3,8 @@
 //! This module provides the core actor-based [`FixtureEngine`] responsible for
 //! managing fixture instances, tracking DMX channel reservations across universes,
 //! and processing asynchronous commands (such as spawning, moving, or updating properties).
+#[allow(dead_code)] //TODO Remove as soon as the DMX output uses it
+mod dmx_values;
 mod fixture_engine;
 mod fixture_command;
 #[allow(dead_code)] //TODO Remove as soon as clients can request it

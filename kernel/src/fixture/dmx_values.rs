@@ -1,0 +1,275 @@
+use std::collections::HashMap;
+use std::ops::RangeInclusive;
+use common::attribute_value::{AttributeValue, FunctionValue};
+use common::feature_catalog::ChannelKey;
+use crate::fixture::fixture_type::{Channel, FixtureType, Function};
+
+impl FixtureType {
+    /// Calculates the DMX values of all channels, in the same order and in the resolution of each channel. Relations are
+    /// not included.
+    ///
+    /// Channels without a usable value have the default that is valid in the current mode. A value isn't usable if its
+    /// function or channel set doesn't exist, for example because the DMX mode was switched.
+    ///
+    /// # Arguments
+    ///
+    /// * `set_values` - The values that were chosen by the user
+    pub fn dmx_values(&self, set_values: &HashMap<ChannelKey, FunctionValue>) -> Vec<u32> {
+        let mut resolver = ValueResolver { fixture_type: self, set_values, values: vec![None; self.channels.len()] };
+
+        (0..self.channels.len()).map(|channel| resolver.resolve(channel)).collect()
+    }
+
+    /// Returns the index of the function that is active on a channel. `None` if the channel is in a gap between functions.
+    ///
+    /// # Arguments
+    ///
+    /// * `channel` - The index of the channel
+    /// * `values`  - The DMX values of all channels, see [`FixtureType::dmx_values`]
+    pub fn active_function(&self, channel: usize, values: &[u32]) -> Option<usize> {
+        (0..self.channels[channel].functions.len()).find(|function| self.is_active(channel, *function, values))
+    }
+
+    fn is_active(&self, channel: usize, function: usize, values: &[u32]) -> bool {
+        let function = &self.channels[channel].functions[function];
+
+        function.dmx_range.contains(&values[channel]) && function.mode_condition.as_ref().is_none_or(|condition| {
+            condition.dmx_range.contains(&values[condition.channel])
+                && condition.function.is_none_or(|master| self.is_active(condition.channel, master, values))
+        })
+    }
+}
+
+/// Calculates the values in the necessary order, because the default of a channel can depend on its mode master.
+struct ValueResolver<'a> {
+    fixture_type: &'a FixtureType,
+    set_values: &'a HashMap<ChannelKey, FunctionValue>,
+    /// `None` if the value isn't calculated yet
+    values: Vec<Option<u32>>,
+}
+
+impl ValueResolver<'_> {
+    fn resolve(&mut self, index: usize) -> u32 {
+        if let Some(value) = self.values[index] {
+            return value;
+        }
+
+        let channel = &self.fixture_type.channels[index];
+        // Stops the recursion if channels depend on each other
+        self.values[index] = Some(channel.initial_value());
+
+        let value = self.set_value(channel).unwrap_or_else(|| self.default_value(channel));
+        self.values[index] = Some(value);
+        value
+    }
+
+    fn set_value(&self, channel: &Channel) -> Option<u32> {
+        let set_value = self.set_values.get(&ChannelKey::from(channel))?;
+        let function = channel.find_function(&set_value.function.logical_channel, &set_value.function.name)?;
+
+        channel.functions[function].to_dmx(&set_value.value)
+    }
+
+    /// The default of the initial function, or of the first other one if that isn't available in the current mode.
+    fn default_value(&mut self, channel: &Channel) -> u32 {
+        channel.initial_function.into_iter()
+            .chain(0..channel.functions.len())
+            .find(|function| self.is_available(&channel.functions[*function]))
+            .map_or(channel.initial_value(), |function| channel.functions[function].default)
+    }
+
+    /// Whether the mode masters allow the function, regardless of the value of its own channel
+    fn is_available(&mut self, function: &Function) -> bool {
+        let Some(condition) = &function.mode_condition else { return true };
+
+        let master = &self.fixture_type.channels[condition.channel];
+        condition.dmx_range.contains(&self.resolve(condition.channel))
+            && condition.function.is_none_or(|function| self.is_available(&master.functions[function]))
+    }
+}
+
+impl Channel {
+    /// The value before anything is set, regardless of the current mode.
+    fn initial_value(&self) -> u32 {
+        self.initial_function.map_or(0, |function| self.functions[function].default)
+    }
+}
+
+impl Function {
+    /// Converts a value to DMX, in the resolution of the channel. Values outside of the function are limited to its range.
+    ///
+    /// Returns `None` if the function has no such value: The channel set doesn't exist, or the function has no physical
+    /// range.
+    pub fn to_dmx(&self, value: &AttributeValue) -> Option<u32> {
+        match value {
+            AttributeValue::Physical(value) => {
+                let position = (value - self.physical_from) / (self.physical_to - self.physical_from);
+                self.dmx_at(position)
+            }
+            AttributeValue::Percent(percent) => self.dmx_at(percent / 100.0),
+            AttributeValue::ChannelSet(name) => {
+                self.channel_sets.iter().find(|set| set.name == *name).map(|set| middle_of(&set.dmx_range))
+            }
+        }
+    }
+
+    /// The DMX value at a position between 0 (start of the function) and 1 (end of the function).
+    fn dmx_at(&self, position: f64) -> Option<u32> {
+        if !position.is_finite() {
+            return None;
+        }
+
+        let (start, end) = (*self.dmx_range.start(), *self.dmx_range.end());
+        Some(start + (f64::from(end - start) * position.clamp(0.0, 1.0)).round() as u32)
+    }
+}
+
+/// Channel sets and modes use the middle of their range, like in grandMA3.
+fn middle_of(range: &RangeInclusive<u32>) -> u32 {
+    range.start() + (range.end() - range.start()) / 2
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fixture::fixture_type::{ChannelSet, ModeCondition};
+    use common::feature_catalog::FunctionKey;
+    use AttributeValue::{Percent, Physical};
+
+    fn function(name: &str, dmx_range: RangeInclusive<u32>, default: u32) -> Function {
+        Function {
+            name: name.into(),
+            logical_channel: "L".into(),
+            attribute: Some(0),
+            dmx_range,
+            default,
+            physical_from: 0.0,
+            physical_to: 1.0,
+            mode_condition: None,
+            channel_sets: vec![],
+        }
+    }
+
+    /// A function that needs the given value range, and optionally a function, of the channel
+    fn dependent(function: Function, channel: usize, master: Option<usize>, dmx_range: RangeInclusive<u32>) -> Function {
+        Function { mode_condition: Some(ModeCondition { channel, function: master, dmx_range }), ..function }
+    }
+
+    fn channel(name: &str, functions: Vec<Function>) -> Channel {
+        Channel {
+            name: name.into(),
+            geometry_path: vec!["Base".into()],
+            dmx_break: 1,
+            offsets: vec![0],
+            initial_function: (!functions.is_empty()).then_some(0),
+            functions,
+        }
+    }
+
+    fn fixture_type(channels: Vec<Channel>) -> FixtureType {
+        FixtureType {
+            name: "N".into(), manufacturer: "M".into(), mode: "Mode".into(), attributes: vec![], channels, relations: vec![]
+        }
+    }
+
+    /// A gobo channel, which gets switched from selection (0-127) to rotation (128-255) by the mode channel
+    fn gobo_type() -> FixtureType {
+        fixture_type(vec![
+            channel("Gobo", vec![
+                dependent(function("Select", 0..=255, 5), 1, None, 0..=127),
+                dependent(function("Rotate", 0..=255, 100), 1, Some(1), 128..=255),
+            ]),
+            channel("Mode", vec![function("Selection", 0..=127, 0), function("Rotation", 128..=255, 128)]),
+        ])
+    }
+
+    fn set(values: &[(&str, &str, AttributeValue)]) -> HashMap<ChannelKey, FunctionValue> {
+        values.iter().map(|(channel, function, value)| (
+            ChannelKey { geometry_path: vec!["Base".into()], name: channel.to_string() },
+            FunctionValue {
+                function: FunctionKey { logical_channel: "L".into(), name: function.to_string() }, value: value.clone()
+            },
+        )).collect()
+    }
+
+    #[test]
+    fn physical_values_are_converted_and_limited() {
+        let pan = Function { physical_from: 270.0, physical_to: -270.0, ..function("Pan", 0..=65535, 0) };
+
+        for (value, expected) in [(270.0, 0), (0.0, 32768), (-270.0, 65535), (500.0, 0), (-500.0, 65535)] {
+            assert_eq!(pan.to_dmx(&Physical(value)), Some(expected), "{value}");
+        }
+        assert_eq!(pan.to_dmx(&Physical(f64::NAN)), None);
+    }
+
+    #[test]
+    fn functions_without_physical_range_only_support_percent() {
+        let shutter = Function { physical_to: 0.0, ..function("Shutter", 100..=200, 100) };
+
+        assert_eq!(shutter.to_dmx(&Percent(50.0)), Some(150));
+        assert_eq!(shutter.to_dmx(&Percent(120.0)), Some(200));
+        assert_eq!(shutter.to_dmx(&Physical(0.0)), None);
+        assert_eq!(shutter.to_dmx(&Physical(1.0)), None);
+    }
+
+    #[test]
+    fn full_resolution_can_be_reached() {
+        assert_eq!(function("Dimmer", 0..=u32::MAX, 0).to_dmx(&Percent(100.0)), Some(u32::MAX));
+    }
+
+    #[test]
+    fn channel_sets_use_their_middle() {
+        let set = ChannelSet { name: "Star".into(), dmx_range: 128..=255, physical_from: 0.0, physical_to: 0.0 };
+        let gobo = Function { channel_sets: vec![set], ..function("Gobo", 0..=255, 0) };
+
+        assert_eq!(gobo.to_dmx(&AttributeValue::ChannelSet("Star".into())), Some(191));
+        assert_eq!(gobo.to_dmx(&AttributeValue::ChannelSet("Moon".into())), None);
+    }
+
+    #[test]
+    fn defaults_depend_on_the_mode() {
+        let gobo_type = gobo_type();
+
+        assert_eq!(gobo_type.dmx_values(&set(&[])), [5, 0]);
+        assert_eq!(gobo_type.dmx_values(&set(&[("Mode", "Rotation", Percent(0.0))])), [100, 128]);
+    }
+
+    #[test]
+    fn unusable_values_are_replaced_by_the_default() {
+        let values = [("Gobo", "Unknown", Percent(50.0)), ("Unknown", "Select", Percent(50.0))];
+
+        assert_eq!(gobo_type().dmx_values(&set(&values)), [5, 0]);
+    }
+
+    #[test]
+    fn active_function_depends_on_value_and_mode() {
+        let gobo_type = gobo_type();
+
+        assert_eq!(gobo_type.active_function(0, &[50, 0]), Some(0));
+        assert_eq!(gobo_type.active_function(0, &[50, 200]), Some(1));
+        assert_eq!(gobo_type.active_function(1, &[50, 200]), Some(1));
+    }
+
+    #[test]
+    fn mode_masters_can_depend_on_other_mode_masters() {
+        let nested = fixture_type(vec![
+            channel("A", vec![dependent(function("F", 0..=255, 7), 1, Some(0), 0..=255)]),
+            channel("B", vec![dependent(function("F", 0..=255, 0), 2, None, 1..=255)]),
+            channel("C", vec![function("F", 0..=255, 0)]),
+        ]);
+
+        assert_eq!(nested.active_function(0, &[0, 0, 0]), None);
+        assert_eq!(nested.active_function(0, &[0, 0, 1]), Some(0));
+    }
+
+    #[test]
+    fn channels_that_depend_on_each_other_use_their_initial_value() {
+        let circular = fixture_type(vec![
+            channel("A", vec![dependent(function("F", 0..=255, 1), 1, None, 9..=9)]),
+            channel("B", vec![dependent(function("F", 0..=255, 2), 0, None, 9..=9)]),
+            channel("Empty", vec![]),
+        ]);
+
+        assert_eq!(circular.dmx_values(&set(&[])), [1, 2, 0]);
+    }
+}

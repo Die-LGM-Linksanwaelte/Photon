@@ -12,6 +12,7 @@
 //!
 //! * **`cli_actions`**: Defines the structured representations of user commands and their expected responses, bridging
 //! raw input to actionable engine logic.
+//! * **`attribute_value`**: The values a user can choose for a fixture, for example 45° or a gobo.
 //! * **`feature_catalog`**: Describes for clients what a fixture type can do, grouped by features like position or color.
 //! * **`fixture`**: Contains the foundational lighting models, including DMX channel mappings, fixture profiles
 //! (`fixture_type`), and color management structures.
@@ -24,6 +25,7 @@
 #[macro_use]
 pub mod logging;
 
+pub mod attribute_value;
 pub mod feature_catalog;
 pub mod fixture;
 pub mod gdtf;

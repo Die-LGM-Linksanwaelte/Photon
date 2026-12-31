@@ -7,6 +7,8 @@
 mod cli;
 mod networking;
 mod fixture;
+#[allow(dead_code, unused_imports)] //TODO Remove as soon as GDTFs can be loaded by the clients and the CLI
+mod gdtf;
 
 use std::io::{self, Write};
 use std::{env, thread};

@@ -98,7 +98,7 @@ mod tests {
 
     fn channel(name: &str, dmx_break: u32, offsets: Vec<u32>, functions: Vec<Function>) -> Channel {
         Channel {
-            name: name.into(), geometry_path: vec!["Base".into()], dmx_break, offsets, functions, initial_function: Some(0)
+            name: name.into(), geometry_path: vec!["Base".into()], subfixture: None, dmx_break, offsets, functions, initial_function: Some(0)
         }
     }
 
@@ -117,6 +117,7 @@ mod tests {
                 channel("Fan", 2, vec![0], vec![function("Fan", 0..=255, 3)]),
             ],
             relations: vec![relation(RelationKind::Multiply, 0), relation(RelationKind::Override, 1)],
+            subfixtures: vec![],
         }
     }
 

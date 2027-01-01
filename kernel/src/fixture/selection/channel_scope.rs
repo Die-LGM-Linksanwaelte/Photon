@@ -6,7 +6,7 @@ use crate::fixture::programmer::ChannelValues;
 /// Channels of a fixture that belong together
 #[derive(Debug, PartialEq)]
 pub struct ChannelScope {
-    /// The name of the activation group or attribute. `None` for the whole fixture.
+    /// The name of the activation group or attribute. `None` for the whole fixture or subfixture.
     pub name: Option<String>,
     pub channels: Vec<ChannelKey>,
     /// Mode masters that are needed by these channels, but aren't part of them
@@ -18,29 +18,41 @@ impl FixtureType {
     ///
     /// # Arguments
     ///
-    /// * `name` - The name of an attribute or activation group, or `None` for all channels
+    /// * `subfixture` - The index of the subfixture, or `None` for the whole fixture
+    /// * `name`       - The name of an attribute or activation group, or `None` for all channels
     ///
     /// # Errors
     ///
     /// * [`UnknownAttribute`](FixtureError::UnknownAttribute) – if there is neither an attribute nor a group with this name
-    pub fn channel_scope(&self, name: Option<&str>) -> Result<ChannelScope, FixtureError> {
+    pub fn channel_scope(&self, subfixture: Option<usize>, name: Option<&str>) -> Result<ChannelScope, FixtureError> {
         let Some(name) = name else {
-            return Ok(ChannelScope {
-                name: None, channels: self.channels.iter().map(ChannelKey::from).collect(), mode_masters: Vec::new()
-            });
+            let channels = self.all_channels_of(subfixture);
+            return Ok(self.new_scope(None, &channels, |_| true));
         };
 
-        let (name, attributes) = self.related_attributes(name)?;
-        let has_attribute = |function: &&Function| function.attribute.is_some_and(|index| attributes.contains(&index));
-        let channels: Vec<usize> = (0..self.channels.len())
-            .filter(|channel| self.channels[*channel].functions.iter().any(|function| has_attribute(&function)))
+        let (name, attributes) = self.related_attributes(subfixture, name)?;
+        let mut channels: Vec<usize> = attributes.iter()
+            .flat_map(|attribute| self.channels_of(subfixture, *attribute))
             .collect();
-        let functions = channels.iter().flat_map(|channel| &self.channels[*channel].functions).filter(has_attribute);
+        channels.sort();
+        channels.dedup();
+
+        Ok(self.new_scope(Some(name), &channels, |attribute| attributes.contains(&attribute)))
+    }
+
+    /// # Arguments
+    ///
+    /// * `name`      - The name of the scope
+    /// * `channels`  - The indices of its channels
+    /// * `is_needed` - Whether the scope needs the mode masters for an attribute of its channels
+    fn new_scope(&self, name: Option<String>, channels: &[usize], is_needed: impl Fn(usize) -> bool) -> ChannelScope {
+        let functions = channels.iter().flat_map(|channel| &self.channels[*channel].functions)
+            .filter(|function| function.attribute.is_some_and(&is_needed));
         let mode_masters: Vec<usize> = self.mode_masters(functions).into_iter()
             .filter(|master| !channels.contains(master))
             .collect();
 
-        Ok(ChannelScope { name: Some(name), channels: self.keys_of(&channels), mode_masters: self.keys_of(&mode_masters) })
+        ChannelScope { name, channels: self.keys_of(channels), mode_masters: self.keys_of(&mode_masters) }
     }
 
     /// Returns the mode masters that are needed by the functions of the values.
@@ -57,12 +69,15 @@ impl FixtureType {
     }
 
     /// Returns the name of the group and the indices of its attributes, or only the attribute if it has no group.
-    fn related_attributes(&self, name: &str) -> Result<(String, Vec<usize>), FixtureError> {
-        let attribute = self.find_attribute(name);
+    fn related_attributes(
+        &self, subfixture: Option<usize>, name: &str
+    ) -> Result<(String, Vec<usize>), FixtureError> {
+        let attribute = self.find_attribute(subfixture, name);
         let group = match &attribute {
             Ok(attribute) => self.attributes[*attribute].activation_group.as_ref(),
-            Err(_) => self.attributes.iter()
-                .filter_map(|attribute| attribute.activation_group.as_ref())
+            Err(_) => (0..self.attributes.len())
+                .filter(|attribute| !self.channels_of(subfixture, *attribute).is_empty())
+                .filter_map(|attribute| self.attributes[attribute].activation_group.as_ref())
                 .find(|group| group.to_lowercase() == name.to_lowercase()),
         };
 
@@ -135,6 +150,7 @@ mod tests {
         Channel {
             name: name.into(),
             geometry_path: vec!["Base".into()],
+            subfixture: None,
             dmx_break: 1,
             offsets: vec![0],
             functions: vec![function],
@@ -157,8 +173,9 @@ mod tests {
                 channel("Mode", 3, Some(4)), channel("MainMode", 4, None),
             ],
             relations: vec![],
+            subfixtures: vec![],
         };
-        let scope = head.channel_scope(name)?;
+        let scope = head.channel_scope(None, name)?;
 
         Ok((scope.name.unwrap_or_default(), scope.channels.into_iter().chain(scope.mode_masters).map(|channel| channel.name).collect()))
     }

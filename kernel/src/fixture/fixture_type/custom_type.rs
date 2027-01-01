@@ -20,6 +20,7 @@ impl TryFrom<&common::fixture::FixtureType> for FixtureType {
             // Every channel has its own attribute, so both have the same index
             channels: definition.channels.iter().enumerate().map(|(index, channel)| new_channel(channel, index)).collect(),
             relations: Vec::new(),
+            subfixtures: Vec::new(),
         })
     }
 }
@@ -41,6 +42,7 @@ fn new_channel(definition: &ChannelDefinition, attribute: usize) -> Channel {
     let mut channel = Channel {
         name: definition.attribute.clone(),
         geometry_path: vec![GEOMETRY.to_string()],
+        subfixture: None,
         dmx_break: 1,
         offsets: definition.offsets.iter().map(|offset| u32::from(*offset)).collect(),
         functions: Vec::new(),

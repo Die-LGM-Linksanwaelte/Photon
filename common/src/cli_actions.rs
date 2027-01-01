@@ -37,7 +37,7 @@ pub enum CliAction {
 
     /// Sets an attribute of a fixture in the programmer of the user.
     FixtureSet {
-        /// Name of the fixture.
+        /// Name of the fixture or one of its subfixtures, for example `LedBar1.Pixel 5`.
         name: String,
         /// Name of the attribute, regardless of upper and lower case.
         attribute: String,
@@ -46,17 +46,17 @@ pub enum CliAction {
 
     /// Makes channels live in the programmer of the user, even if somebody else has them live.
     FixtureTake {
-        /// Name of the fixture.
+        /// Name of the fixture or one of its subfixtures, for example `LedBar1.Pixel 5`.
         name: String,
-        /// Name of an attribute or activation group, or `None` for the whole fixture.
+        /// Name of an attribute or activation group, or `None` for everything.
         scope: Option<String>,
     },
 
     /// Removes the values of a fixture from the programmer of the user.
     FixtureClear {
-        /// Name of the fixture.
+        /// Name of the fixture or one of its subfixtures, for example `LedBar1.Pixel 5`.
         name: String,
-        /// Name of an attribute or activation group, or `None` for the whole fixture.
+        /// Name of an attribute or activation group, or `None` for everything.
         scope: Option<String>,
     },
 

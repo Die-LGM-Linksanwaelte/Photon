@@ -12,8 +12,21 @@ pub struct FeatureCatalog {
     pub name: String,
     pub manufacturer: String,
     pub mode: String,
+    /// Parts of the fixture that can be used on their own. Parents come before their children.
+    pub subfixtures: Vec<Subfixture>,
     /// In the order in which they should be displayed.
     pub feature_groups: Vec<FeatureGroup>,
+}
+
+/// A part of a fixture that has the same attributes as another part, for example a pixel or one of multiple heads.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Subfixture {
+    /// Includes the names of its parents, for example `Head 1.Pixel 7`. Unique inside of the fixture type.
+    pub name: String,
+    /// All geometries from the whole device to the topmost one of this part.
+    pub geometry_path: Vec<String>,
+    /// Index of the subfixture that contains this one. `None` if it is directly a part of the fixture.
+    pub parent: Option<usize>,
 }
 
 /// A group of related attributes, for example `Position`.
@@ -32,6 +45,8 @@ pub struct CatalogAttribute {
     pub pretty_name: String,
     pub unit: PhysicalUnit,
     pub channel: ChannelKey,
+    /// Index of the subfixture it belongs to. `None` if it belongs to the fixture itself.
+    pub subfixture: Option<usize>,
     pub functions: Vec<CatalogFunction>,
 }
 

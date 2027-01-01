@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::ops::RangeInclusive;
 use common::attribute_value::{AttributeValue, FunctionValue, ValueInput};
 use common::feature_catalog::{ChannelKey, FunctionKey};
@@ -14,23 +15,24 @@ impl FixtureType {
     ///
     /// # Arguments
     ///
-    /// * `attribute` - The name or pretty name of the attribute, regardless of upper and lower case
-    /// * `input`     - The value that was entered by the user
-    /// * `current`   - All values the fixture has at the moment
+    /// * `subfixture` - The index of the subfixture, or `None` for the whole fixture
+    /// * `attribute`  - The name or pretty name of the attribute, regardless of upper and lower case
+    /// * `input`      - The value that was entered by the user
+    /// * `current`    - All values the fixture has at the moment
     ///
     /// # Errors
     ///
     /// The same as for [`FixtureType::select_values`].
     pub fn select_linked_values(
-        &self, attribute: &str, input: &ValueInput, current: &ChannelValues
+        &self, subfixture: Option<usize>, attribute: &str, input: &ValueInput, current: &ChannelValues
     ) -> Result<Vec<(ChannelKey, FunctionValue)>, FixtureError> {
         let mut links = ValueLinks { fixture_type: self, values: current.clone(), linked: vec![false; self.channels.len()] };
 
         // Decides the mode, because the same attribute can need another mode on each channel
-        links.add_first(self.select_values(attribute, input, current)?);
-        let selected = self.select_values(attribute, input, &links.values)?;
+        links.add_first(self.select_values(subfixture, attribute, input, current)?);
+        let selected = self.select_values(subfixture, attribute, input, &links.values)?;
         links.add_available(selected);
-        if let Some(group) = &self.attributes[self.find_attribute(attribute)?].activation_group {
+        if let Some(group) = &self.attributes[self.find_attribute(subfixture, attribute)?].activation_group {
             links.add_group(group);
         }
 
@@ -139,13 +141,13 @@ impl<'a> ValueLinks<'a> {
             self.values.remove(&channel);
         }
 
-        let selected = self.linked_channels();
         let current = fixture_type.resolve_values(&self.values);
-        let members: Vec<usize> = (0..self.linked.len())
-            .filter(|channel| !self.linked[*channel])
-            .filter(|channel| fixture_type.is_in_group(*channel, current[*channel].current(), group))
+        let is_in_group = |channel: &usize| fixture_type.is_in_group(*channel, current[*channel].current(), group);
+        // Not the mode masters, because they can belong to another subfixture
+        let selected: Vec<usize> = self.linked_channels().into_iter().filter(is_in_group).collect();
+        let members: Vec<usize> = fixture_type.group_channels(&selected, group).into_iter()
+            .filter(|channel| !self.linked[*channel] && is_in_group(channel))
             .collect();
-        let members = fixture_type.closest_channels(&members, &selected, |channel| current[channel].current());
 
         for channel in &members {
             self.add_value(*channel, current[*channel].current());
@@ -209,38 +211,17 @@ impl FixtureType {
             .is_some_and(|attribute| self.attributes[attribute].activation_group.as_deref() == Some(group))
     }
 
-    /// Returns the channels that belong to the selected ones. An attribute that exists only once always belongs to them,
-    /// like `Tilt` on the head to `Pan` on the yoke. Otherwise only the closest geometries do, like the same pixel.
-    ///
-    /// # Arguments
-    ///
-    /// * `channels` - The channels to choose from
-    /// * `selected` - The channels that were selected by the user
-    /// * `value_of` - Returns the current value of a channel
-    fn closest_channels(
-        &self, channels: &[usize], selected: &[usize], value_of: impl Fn(usize) -> ResolvedValue
-    ) -> Vec<usize> {
-        let attribute_of = |channel: usize| value_of(channel).function
-            .and_then(|function| self.channels[channel].functions[function].attribute);
-        let closeness = |left: usize, right: usize| self.channels[left].geometry_path.iter()
-            .zip(&self.channels[right].geometry_path)
-            .take_while(|(left, right)| left == right)
-            .count();
+    /// Returns all channels that belong to the same activation group as the selected ones, from the perspective of their
+    /// subfixtures. For example the other colors of the same pixel, or `Pan` of the whole fixture for `Tilt` of a head.
+    fn group_channels(&self, selected: &[usize], group: &str) -> BTreeSet<usize> {
+        let subfixtures: BTreeSet<Option<usize>> = selected.iter().map(|channel| self.channels[*channel].subfixture).collect();
+        let attributes: Vec<usize> = (0..self.attributes.len())
+            .filter(|attribute| self.attributes[*attribute].activation_group.as_deref() == Some(group))
+            .collect();
 
-        let mut closest = vec![false; self.channels.len()];
-        for attribute in 0..self.attributes.len() {
-            let candidates: Vec<usize> = channels.iter().copied()
-                .filter(|channel| attribute_of(*channel) == Some(attribute))
-                .collect();
-            for selected in selected {
-                let best = candidates.iter().map(|channel| closeness(*channel, *selected)).max();
-                for channel in candidates.iter().filter(|channel| Some(closeness(**channel, *selected)) == best) {
-                    closest[*channel] = true;
-                }
-            }
-        }
-
-        channels.iter().copied().filter(|channel| closest[*channel]).collect()
+        subfixtures.into_iter()
+            .flat_map(|subfixture| attributes.iter().flat_map(move |attribute| self.channels_of(subfixture, *attribute)))
+            .collect()
     }
 }
 
@@ -277,7 +258,7 @@ fn position_in(range: &RangeInclusive<u32>, value: u32) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixture::fixture_type::{Attribute, ChannelSet};
+    use crate::fixture::fixture_type::{assign_subfixtures, Attribute, ChannelSet};
     use common::physical_unit::PhysicalUnit;
     use ValueInput::Percent;
 
@@ -314,6 +295,7 @@ mod tests {
         Channel {
             name: name.into(),
             geometry_path: path.iter().map(|name| name.to_string()).collect(),
+            subfixture: None,
             dmx_break: 1,
             offsets: vec![0],
             functions,
@@ -321,9 +303,15 @@ mod tests {
         }
     }
 
-    fn fixture_type(attributes: Vec<Attribute>, channels: Vec<Channel>) -> FixtureType {
+    fn fixture_type(attributes: Vec<Attribute>, mut channels: Vec<Channel>) -> FixtureType {
         FixtureType {
-            name: "N".into(), manufacturer: "M".into(), mode: "Mode".into(), attributes, channels, relations: vec![]
+            name: "N".into(),
+            manufacturer: "M".into(),
+            mode: "Mode".into(),
+            attributes,
+            subfixtures: assign_subfixtures(&mut channels),
+            channels,
+            relations: vec![],
         }
     }
 
@@ -358,7 +346,7 @@ mod tests {
     #[test]
     fn modes_are_set_over_multiple_stages() {
         let gobo = gobo_type();
-        let values = gobo.select_linked_values("Rotate", &Percent(50.0), &ChannelValues::new()).unwrap();
+        let values = gobo.select_linked_values(None, "Rotate", &Percent(50.0), &ChannelValues::new()).unwrap();
 
         assert_eq!(describe(&gobo, &values), ["Pos Rotate 128", "Mode RotateMode 191", "Main On 227"]);
         assert!(gobo.unavailable_channels(&values.into_iter().collect()).is_empty());
@@ -367,22 +355,22 @@ mod tests {
     #[test]
     fn fitting_modes_keep_their_value() {
         let gobo = gobo_type();
-        let values = gobo.select_linked_values("Index", &Percent(50.0), &ChannelValues::new()).unwrap();
+        let values = gobo.select_linked_values(None, "Index", &Percent(50.0), &ChannelValues::new()).unwrap();
         assert_eq!(describe(&gobo, &values), ["Pos Index 128", "Mode IndexMode 0"]);
 
-        let current = gobo.select_linked_values("Main", &Percent(100.0), &ChannelValues::new()).unwrap();
+        let current = gobo.select_linked_values(None, "Main", &Percent(100.0), &ChannelValues::new()).unwrap();
         // The first function of the attribute
         assert_eq!(describe(&gobo, &current), ["Main Off 199"]);
-        let values = gobo.select_linked_values("Rotate", &Percent(0.0), &current.into_iter().collect()).unwrap();
+        let values = gobo.select_linked_values(None, "Rotate", &Percent(0.0), &current.into_iter().collect()).unwrap();
         assert_eq!(describe(&gobo, &values)[2], "Main On 227");
     }
 
     #[test]
     fn changed_modes_make_values_unavailable() {
         let gobo = gobo_type();
-        let mut values: ChannelValues = gobo.select_linked_values("Rotate", &Percent(50.0), &ChannelValues::new()).unwrap()
+        let mut values: ChannelValues = gobo.select_linked_values(None, "Rotate", &Percent(50.0), &ChannelValues::new()).unwrap()
             .into_iter().collect();
-        values.extend(gobo.select_values("Main", &Percent(0.0), &ChannelValues::new()).unwrap());
+        values.extend(gobo.select_values(None, "Main", &Percent(0.0), &ChannelValues::new()).unwrap());
 
         let names: Vec<_> = gobo.unavailable_channels(&values).into_iter().map(|channel| channel.name).collect();
         // Main is off, so neither the mode nor the rotation fit
@@ -398,12 +386,12 @@ mod tests {
             channel(&["B"], "Mode", vec![function("M1", 1, 0..=127), function("M2", 1, 128..=255)]),
         ]);
 
-        let values = effects.select_linked_values("Effect", &Percent(100.0), &ChannelValues::new()).unwrap();
+        let values = effects.select_linked_values(None, "Effect", &Percent(100.0), &ChannelValues::new()).unwrap();
         assert_eq!(describe(&effects, &values), ["Second E2 255", "Mode M1 0"]);
 
         let key = ChannelKey::from(&effects.channels[2]);
         let mode = effects.to_function_value(&effects.channels[2], ResolvedValue { value: 200, function: Some(1) }).unwrap();
-        let values = effects.select_linked_values("Effect", &Percent(100.0), &[(key, mode)].into()).unwrap();
+        let values = effects.select_linked_values(None, "Effect", &Percent(100.0), &[(key, mode)].into()).unwrap();
         assert_eq!(describe(&effects, &values), ["First E1 255", "Mode M2 200"]);
     }
 
@@ -414,7 +402,7 @@ mod tests {
             channel(&["B"], "B", vec![dependent(function("B", 1, 0..=255), 0, 0, 100..=200)]),
         ]);
 
-        let values = circular.select_linked_values("A", &Percent(0.0), &ChannelValues::new()).unwrap();
+        let values = circular.select_linked_values(None, "A", &Percent(0.0), &ChannelValues::new()).unwrap();
         assert_eq!(describe(&circular, &values), ["A A 0", "B B 150"]);
     }
 
@@ -429,27 +417,50 @@ mod tests {
                 channel(&["B", "Yoke", "Head"], "Dimmer", vec![function("Dimmer", 2, 0..=255)]),
             ]
         );
-        let tilt = head.select_values("Tilt", &Percent(20.0), &ChannelValues::new()).unwrap().into_iter().collect();
+        let tilt = head.select_values(None, "Tilt", &Percent(20.0), &ChannelValues::new()).unwrap().into_iter().collect();
 
-        let values = head.select_linked_values("Pan", &Percent(100.0), &tilt).unwrap();
+        let values = head.select_linked_values(None, "Pan", &Percent(100.0), &tilt).unwrap();
         assert_eq!(describe(&head, &values), ["Yoke.Pan Pan 255", "Yoke.Head.Tilt Tilt 51"]);
-        let values = head.select_linked_values("Dimmer", &Percent(100.0), &tilt).unwrap();
+        let values = head.select_linked_values(None, "Dimmer", &Percent(100.0), &tilt).unwrap();
         assert_eq!(describe(&head, &values), ["Yoke.Head.Dimmer Dimmer 255"]);
     }
 
     #[test]
-    fn repeated_attributes_belong_to_the_closest_geometry() {
+    fn groups_stay_inside_of_a_subfixture() {
         let color = || Some("ColorRGB");
         let mut channels = Vec::new();
         for pixel in ["P1", "P2"] {
-            channels.push(channel(&["B", pixel, "R"], "Red", vec![function("Red", 0, 0..=255)]));
-            channels.push(channel(&["B", pixel, "G"], "Green", vec![function("Green", 1, 0..=255)]));
+            // Both colors need a mode of the whole fixture
+            let color = |name, attribute| dependent(function(name, attribute, 0..=255), 4, 0, 128..=255);
+            channels.push(channel(&["B", pixel, "R"], "Red", vec![color("Red", 0)]));
+            channels.push(channel(&["B", pixel, "G"], "Green", vec![color("Green", 1)]));
         }
-        let bar = fixture_type(vec![attribute("Red", color()), attribute("Green", color())], channels);
+        channels.push(channel(&["B"], "Mode", vec![function("Mode", 2, 0..=255)]));
+        let bar = fixture_type(vec![attribute("Red", color()), attribute("Green", color()), attribute("Mode", None)], channels);
+        let select = |subfixture| {
+            let values = bar.select_linked_values(subfixture, "Red", &Percent(100.0), &ChannelValues::new()).unwrap();
+            describe(&bar, &values)
+        };
 
-        let of_pixel = |channel: usize| bar.closest_channels(&[1, 3], &[channel], |_| ResolvedValue { value: 0, function: Some(0) });
-        assert_eq!((of_pixel(0), of_pixel(2)), (vec![1], vec![3]));
-        assert_eq!(bar.select_linked_values("Red", &Percent(50.0), &ChannelValues::new()).unwrap().len(), 4);
+        assert_eq!(select(bar.find_subfixture("P2")), ["P2.R.Red Red 255", "P2.G.Green Green 0", "Mode Mode 191"]);
+        assert_eq!(select(None).len(), 5);
+    }
+
+    #[test]
+    fn groups_contain_attributes_of_parents_and_subfixtures() {
+        let position = || Some("PanTilt");
+        let heads = fixture_type(vec![attribute("Pan", position()), attribute("Tilt", position())], vec![
+            channel(&["B"], "Pan", vec![function("Pan", 0, 0..=255)]),
+            channel(&["B", "H1"], "Tilt", vec![function("Tilt", 1, 0..=255)]),
+            channel(&["B", "H2"], "Tilt", vec![function("Tilt", 1, 0..=255)]),
+        ]);
+        let select = |subfixture, attribute| {
+            let values = heads.select_linked_values(subfixture, attribute, &Percent(100.0), &ChannelValues::new()).unwrap();
+            describe(&heads, &values)
+        };
+
+        assert_eq!(select(heads.find_subfixture("H2"), "Tilt"), ["Pan Pan 0", "H2.Tilt Tilt 255"]);
+        assert_eq!(select(None, "Pan"), ["Pan Pan 255", "H1.Tilt Tilt 0", "H2.Tilt Tilt 0"]);
     }
 
     #[test]

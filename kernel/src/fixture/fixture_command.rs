@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::sync::mpsc::Sender;
 use common::attribute_value::ValueInput;
 use common::fixture::{ChannelInUniverse, FixtureError};
@@ -36,7 +37,7 @@ pub(super) enum FixtureCommand {
     /// Moves the values of disconnected users to the programmer of the owner. Without a name, it adopts all of them.
     AdoptProgrammers { owner: User, name: Option<String>, reply_to: Reply },
     ListProgrammer { owner: User, reply_to: Sender<Vec<ProgrammerEntry>> },
-    GetTypeName { fixture: String, reply_to: Sender<Result<String, FixtureError>> },
+    GetType { fixture: String, reply_to: Sender<Result<Arc<FixtureType>, FixtureError>> },
     ListFixtures { reply_to: Sender<Vec<FixtureSummary>> },
 }
 
@@ -62,9 +63,8 @@ pub enum ValueState {
 /// A single value in a programmer
 #[derive(Debug, PartialEq)]
 pub struct ProgrammerEntry {
+    /// The fixture or subfixture that has the attribute, for example `LedBar1.Pixel 7`
     pub fixture: String,
-    /// The part of the fixture, for example `Base.Pixel 7`
-    pub geometry: String,
     /// The name that is also used to set the value, for example `Gobo1`
     pub attribute: String,
     pub value: String,
@@ -76,8 +76,9 @@ pub struct ProgrammerEntry {
 pub struct TakenNotice {
     pub to: User,
     pub by: User,
+    /// A fixture or subfixture
     pub fixture: String,
-    /// The activation group or attribute, or `None` for the whole fixture
+    /// The activation group or attribute, or `None` for everything
     pub name: Option<String>,
 }
 

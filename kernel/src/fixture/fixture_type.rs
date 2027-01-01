@@ -2,14 +2,18 @@
 //!
 //! - [`custom_type`]: Creates types that are defined by a command.
 //! - [`feature_catalog`]: What clients need to know about a type.
+//! - [`subfixtures`]: Finds the parts of a type that can be used on their own, for example pixels.
 mod custom_type;
 #[allow(dead_code)] //TODO Remove as soon as clients can request it
 mod feature_catalog;
+mod subfixtures;
+
+pub use subfixtures::assign_subfixtures;
 
 use std::fmt;
 use std::fmt::{Display, Formatter};
 use std::ops::RangeInclusive;
-use common::feature_catalog::{ChannelKey, FunctionKey};
+use common::feature_catalog::{ChannelKey, FunctionKey, Subfixture};
 use common::physical_unit::PhysicalUnit;
 
 /// Everything the kernel needs to know about a device in one of its DMX modes. It doesn't depend on where the type comes
@@ -28,6 +32,8 @@ pub struct FixtureType {
     /// All channels the device really has, so every pixel has its own ones.
     pub channels: Vec<Channel>,
     pub relations: Vec<Relation>,
+    /// See [`assign_subfixtures`]. Empty if no attribute exists multiple times.
+    pub subfixtures: Vec<Subfixture>,
 }
 
 /// Something the user can control, for example `Pan` or `Gobo1`.
@@ -52,6 +58,8 @@ pub struct Channel {
     /// The names of all geometries from the whole device to the part that is controlled by this channel, including the
     /// references between them, for example `Base`, `Pixel 7`, `Led`.
     pub geometry_path: Vec<String>,
+    /// Index of the innermost subfixture that contains the channel. `None` if it belongs to the fixture itself.
+    pub subfixture: Option<usize>,
     /// Devices with multiple DMX breaks have a start address for each of them. Not relevant for virtual channels.
     pub dmx_break: u32,
     /// Distances to the start address from coarse to fine, so 0 is the start address itself. Empty for virtual channels.
@@ -147,6 +155,19 @@ impl Channel {
     /// Resolution of the channel. Virtual channels always use 4 bytes, like in the GDTF standard.
     pub fn byte_count(&self) -> usize {
         if self.is_virtual() { 4 } else { self.offsets.len() }
+    }
+
+    /// The indices of all attributes of the channel, each of them only once.
+    pub fn attributes(&self) -> Vec<usize> {
+        let mut attributes = Vec::new();
+
+        for attribute in self.functions.iter().filter_map(|function| function.attribute) {
+            if !attributes.contains(&attribute) {
+                attributes.push(attribute);
+            }
+        }
+
+        attributes
     }
 
     pub fn is_virtual(&self) -> bool {

@@ -140,8 +140,8 @@ impl FixtureEngine {
                 let _ = reply_to.send(self.list_programmer(owner));
                 Change::Nothing
             }
-            FixtureCommand::GetTypeName { fixture, reply_to } => {
-                let _ = reply_to.send(self.patch.find(&fixture).map(|(_, fixture)| fixture.fixture_type.to_string()));
+            FixtureCommand::GetType { fixture, reply_to } => {
+                let _ = reply_to.send(self.patch.find(&fixture).map(|(_, fixture)| fixture.fixture_type.clone()));
                 Change::Nothing
             }
             FixtureCommand::ListFixtures { reply_to } => {
@@ -192,10 +192,10 @@ impl FixtureEngine {
     fn set_value(
         &mut self, owner: User, fixture: &str, attribute: &str, value: &ValueInput, sessions: &Sessions
     ) -> Result<ValueState, FixtureError> {
-        let (id, fixture) = self.patch.find(fixture)?;
+        let (id, fixture, subfixture) = self.patch.find_part(fixture)?;
         let mut current = self.programmers.live_values_of(id);
         current.extend(self.own_values(owner, id));
-        let values = fixture.fixture_type.select_linked_values(attribute, value, &current)?;
+        let values = fixture.fixture_type.select_linked_values(subfixture, attribute, value, &current)?;
         let channels: Vec<ChannelKey> = values.iter().map(|(channel, _)| channel.clone()).collect();
 
         let suppressed_by = self.programmers.set(owner, id, values, sessions);
@@ -239,14 +239,14 @@ impl FixtureEngine {
     fn take_values(
         &mut self, owner: User, fixture: &str, name: Option<&str>, sessions: &Sessions
     ) -> Result<(), FixtureError> {
-        let (id, fixture) = self.patch.find(fixture)?;
-        let scope = fixture.fixture_type.channel_scope(name)?;
+        let (id, fixture, subfixture) = self.patch.find_part(fixture)?;
+        let scope = fixture.fixture_type.channel_scope(subfixture, name)?;
         self.check_not_blind(owner, sessions)?;
 
         let channels = [scope.channels, scope.mode_masters].concat();
         let lost_by = self.programmers.take(owner, id, &channels).ok_or(FixtureError::NothingToTake)?;
         self.notices.extend(lost_by.into_iter().map(|to| TakenNotice {
-            to, by: owner, fixture: fixture.name.clone(), name: scope.name.clone()
+            to, by: owner, fixture: fixture.name_of(subfixture), name: scope.name.clone()
         }));
         self.remove_unavailable_values(owner, id, &[]);
         Ok(())
@@ -260,8 +260,8 @@ impl FixtureEngine {
     }
 
     fn clear_values(&mut self, owner: User, fixture: &str, name: Option<&str>) -> Result<(), FixtureError> {
-        let (id, fixture) = self.patch.find(fixture)?;
-        let scope = fixture.fixture_type.channel_scope(name)?;
+        let (id, fixture, subfixture) = self.patch.find_part(fixture)?;
+        let scope = fixture.fixture_type.channel_scope(subfixture, name)?;
 
         // Other values can still need the modes
         let mut remaining = self.own_values(owner, id);
@@ -296,9 +296,9 @@ impl FixtureEngine {
         programmer.iter()
             .filter_map(|(id, channel, value, is_suppressed)| {
                 let fixture = self.patch.get(id)?;
+                let subfixture = fixture.fixture_type.channels[fixture.fixture_type.find_channel(channel)?].subfixture;
                 Some(ProgrammerEntry {
-                    fixture: fixture.name.clone(),
-                    geometry: channel.geometry_path.join("."),
+                    fixture: fixture.name_of(subfixture),
                     attribute: fixture.fixture_type.attribute_name(channel, &value.function)?.to_string(),
                     value: value.value.to_string(),
                     state: if programmer.live().is_none() {
@@ -441,8 +441,8 @@ pub fn set_value(
 /// # Arguments
 ///
 /// * `owner`   - Who wants to have the channels
-/// * `fixture` - The name of the fixture
-/// * `name`    - An attribute or activation group, or `None` for the whole fixture
+/// * `fixture` - The name of the fixture or subfixture, see [`Patch::find_part`]
+/// * `name`    - An attribute or activation group, or `None` for everything
 ///
 /// # Errors
 ///
@@ -491,8 +491,8 @@ pub fn list_programmer(owner: User) -> Vec<ProgrammerEntry> {
 /// # Arguments
 ///
 /// * `owner`   - Whose values should be removed
-/// * `fixture` - The name of the fixture
-/// * `name`    - An attribute or activation group, or `None` for the whole fixture
+/// * `fixture` - The name of the fixture or subfixture, see [`Patch::find_part`]
+/// * `name`    - An attribute or activation group, or `None` for everything
 ///
 /// # Errors
 ///
@@ -506,13 +506,13 @@ pub fn clear_programmer(owner: User) -> Result<(), FixtureError> {
     request(|reply_to| FixtureCommand::ClearProgrammer { owner, reply_to })
 }
 
-/// Returns the name of the type of a fixture, including its mode.
+/// Returns the type of a fixture.
 ///
 /// # Errors
 ///
 /// * [`UnknownFixture`](FixtureError::UnknownFixture) – if the fixture doesn't exist
-pub fn get_fixture_type(fixture: String) -> Result<String, FixtureError> {
-    request(|reply_to| FixtureCommand::GetTypeName { fixture, reply_to })
+pub fn get_fixture_type(fixture: String) -> Result<Arc<FixtureType>, FixtureError> {
+    request(|reply_to| FixtureCommand::GetType { fixture, reply_to })
 }
 
 /// Returns the basic data of all fixtures.
@@ -526,7 +526,7 @@ mod tests {
     use common::fixture::ChannelDefinition;
     use common::networking::messages::UserRole;
     use common::physical_unit::PhysicalUnit;
-    use crate::fixture::fixture_type::{Attribute, Channel, Function, ModeCondition};
+    use crate::fixture::fixture_type::{assign_subfixtures, Attribute, Channel, Function, ModeCondition};
     use crate::networking::ClientSession;
     use ValueInput::Percent;
 
@@ -662,7 +662,7 @@ mod tests {
 
         assert_eq!(engine.list_programmer(BEN), []);
         assert_eq!(engine.list_programmer(ANNA), [ProgrammerEntry {
-            fixture: "B".into(), geometry: "Base".into(), attribute: "Pan".into(), value: "50%".into(), state: ValueState::Live
+            fixture: "B".into(), attribute: "Pan".into(), value: "50%".into(), state: ValueState::Live
         }]);
     }
 
@@ -697,6 +697,7 @@ mod tests {
         let channel = |name: &str, offset, functions| Channel {
             name: name.into(),
             geometry_path: vec!["Base".into()],
+            subfixture: None,
             dmx_break: 1,
             offsets: vec![offset],
             functions,
@@ -720,6 +721,7 @@ mod tests {
                 channel("Mode", 2, vec![function("IndexMode", 3, 0..=127, None), function("RotateMode", 3, 128..=255, None)]),
             ],
             relations: vec![],
+            subfixtures: vec![],
         };
 
         let mut engine = FixtureEngine::default();
@@ -791,5 +793,68 @@ mod tests {
         engine.take_values(BEN, "G", Some("Index"), &both()).unwrap();
         assert_eq!(merge(&mut engine), [(0, 255), (2, 63)]);
         assert_eq!(engine.list_programmer(ANNA).len(), 3);
+    }
+
+    /// A fixture P with a mode channel, and two pixels with a dimmer that needs the upper half of the mode
+    fn engine_with_pixels() -> FixtureEngine {
+        let mut engine = engine_with_modes();
+        let mut fixture_type = FixtureType::clone(&engine.patch.find("G").unwrap().1.fixture_type);
+        for (index, pixel) in ["Pixel 1", "Pixel 2"].into_iter().enumerate() {
+            let channel = &mut fixture_type.channels[index];
+            channel.name = "Dimmer".into();
+            channel.geometry_path.push(pixel.into());
+            channel.functions.retain(|function| function.name != "Index");
+            channel.functions[0].attribute = Some(2);
+        }
+        fixture_type.subfixtures = assign_subfixtures(&mut fixture_type.channels);
+
+        engine.add_fixture("P".into(), RequestedType::Loaded(Box::new(fixture_type)), &[(10, 0)]).unwrap();
+        engine
+    }
+
+    /// The entries of a programmer, for example `P.Pixel 1 Prism 50%`
+    fn entries(engine: &FixtureEngine, user: User) -> Vec<String> {
+        let mut entries: Vec<_> = engine.list_programmer(user).into_iter()
+            .map(|entry| format!("{} {} {}", entry.fixture, entry.attribute, entry.value))
+            .collect();
+        entries.sort();
+        entries
+    }
+
+    #[test]
+    fn subfixtures_have_their_own_values() {
+        let mut engine = engine_with_pixels();
+        engine.set_value(ANNA, "P", "Prism", &Percent(50.0), &both()).unwrap();
+        engine.set_value(ANNA, "P.pixel 1", "Prism", &Percent(70.0), &both()).unwrap();
+        let mode = entries(&engine, ANNA).remove(0);
+        assert!(mode.starts_with("P Mode "));
+        assert_eq!(entries(&engine, ANNA), [mode.as_str(), "P.Pixel 1 Prism 70%", "P.Pixel 2 Prism 50%"]);
+
+        // The other pixel still needs the mode
+        engine.clear_values(ANNA, "P.Pixel 1", None).unwrap();
+        assert_eq!(entries(&engine, ANNA), [mode.as_str(), "P.Pixel 2 Prism 50%"]);
+        engine.clear_values(ANNA, "P.Pixel 2", None).unwrap();
+        assert!(entries(&engine, ANNA).is_empty());
+    }
+
+    #[test]
+    fn subfixtures_can_be_taken() {
+        let mut engine = engine_with_pixels();
+        engine.set_value(ANNA, "P", "Prism", &Percent(50.0), &both()).unwrap();
+        engine.take_values(BEN, "P.pixel 2", None, &both()).unwrap();
+
+        let live = engine.list_programmer(ANNA).into_iter().filter(|entry| entry.state == ValueState::Live);
+        assert_eq!(live.map(|entry| entry.fixture).collect::<Vec<_>>(), ["P.Pixel 1"]);
+        assert_eq!(engine.notices, [TakenNotice { to: ANNA, by: BEN, fixture: "P.Pixel 2".into(), name: None }]);
+    }
+
+    #[test]
+    fn unknown_subfixtures_cause_an_error() {
+        let engine = engine_with_pixels();
+        let error = |name| engine.patch.find_part(name).unwrap_err().to_string();
+
+        assert_eq!(error("P.Pixel 3"), "\"P\" has no subfixture \"Pixel 3\". Available: Pixel 1, Pixel 2");
+        assert_eq!(error("G.Pixel 1"), "\"G\" has no subfixtures");
+        assert_eq!(error("X.Pixel 1"), "There is no fixture named \"X\"");
     }
 }

@@ -22,6 +22,8 @@ pub enum FixtureError {
     InvalidFixtureName(String),
     /// There is no fixture with this name.
     UnknownFixture(String),
+    /// The fixture has no part with this name that can be used on its own.
+    UnknownSubfixture { fixture: String, name: String, available: Vec<String> },
     /// The fixture needs one start address for each of its DMX breaks.
     WrongAddressCount { expected: usize, given: usize },
     /// The channel number is not below [`MAX_CHANNEL`].
@@ -30,7 +32,7 @@ pub enum FixtureError {
     UniverseOutOfRange,
     /// Another channel already has the same address. Contains its fixture and name.
     ChannelAlreadyInUse(String),
-    /// The fixture doesn't have the attribute.
+    /// The fixture or subfixture doesn't have the attribute.
     UnknownAttribute { attribute: String, available: Vec<String> },
     /// The attribute has no channel set with this name.
     UnknownChannelSet { name: String, available: Vec<String> },
@@ -60,6 +62,12 @@ impl Display for FixtureError {
                 write!(f, "\"{name}\" can't be used as fixture name, it must not be empty or contain a dot")
             }
             UnknownFixture(name) => write!(f, "There is no fixture named \"{name}\""),
+            UnknownSubfixture { fixture, available, .. } if available.is_empty() => {
+                write!(f, "\"{fixture}\" has no subfixtures")
+            }
+            UnknownSubfixture { fixture, name, available } => {
+                write!(f, "\"{fixture}\" has no subfixture \"{name}\". Available: {}", available.join(", "))
+            }
             WrongAddressCount { expected, given } => {
                 write!(f, "The fixture needs {expected} start addresses, one for each DMX break, but got {given}")
             }

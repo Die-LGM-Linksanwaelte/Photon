@@ -13,7 +13,7 @@ use common::r_debug_log;
 use common::gdtf::GdtfDetails;
 use common::networking::import_objects::{FileContent, GdtfSource};
 use crate::fixture;
-use crate::fixture::{FixtureSummary, ProgrammerEntry, ValueState};
+use crate::fixture::{fixture_type, FixtureSummary, ProgrammerEntry, ValueState};
 use crate::gdtf;
 use crate::user::User;
 
@@ -85,7 +85,7 @@ pub(super) fn execute_cli_action(user: User, cli_action: &CliAction) -> (LogLeve
         CliAction::ProgrammerList => (Info, format_programmer(fixture::list_programmer(user))),
 
         CliAction::FixtureGetType { fixture_name } => match fixture::get_fixture_type(fixture_name.clone()) {
-            Ok(fixture_type) => (Info, format!("\"{fixture_name}\" is a fixture of the type \"{fixture_type}\"")),
+            Ok(fixture_type) => (Info, describe_type(fixture_name, &fixture_type)),
             Err(e) => (UserError, format!("Error: {e}")),
         },
 
@@ -165,6 +165,18 @@ fn display_names(users: Vec<User>) -> Vec<String> {
     users.into_iter().map(|user| user.display_name(&sessions)).collect()
 }
 
+/// The name of the type, and all subfixtures if there are any
+fn describe_type(fixture: &str, fixture_type: &fixture_type::FixtureType) -> String {
+    let description = format!("\"{fixture}\" is a fixture of the type \"{fixture_type}\"");
+    if fixture_type.subfixtures.is_empty() {
+        return description;
+    }
+
+    let mut names: Vec<&str> = fixture_type.subfixtures.iter().map(|subfixture| subfixture.name.as_str()).collect();
+    names.sort_by(|left, right| natural_cmp(left, right));
+    format!("{description}\nSubfixtures: {}", names.join(", "))
+}
+
 /// Lists the values of a programmer, one per line.
 fn format_programmer(mut entries: Vec<ProgrammerEntry>) -> String {
     if entries.is_empty() {
@@ -172,7 +184,6 @@ fn format_programmer(mut entries: Vec<ProgrammerEntry>) -> String {
     }
     entries.sort_by(|left, right| {
         natural_cmp(&left.fixture, &right.fixture)
-            .then_with(|| natural_cmp(&left.geometry, &right.geometry))
             .then_with(|| natural_cmp(&left.attribute, &right.attribute))
     });
 
@@ -184,7 +195,7 @@ fn format_programmer(mut entries: Vec<ProgrammerEntry>) -> String {
             ValueState::SuppressedBy(owners) if owners.is_empty() => "suppressed, but the channel is free now".to_string(),
             ValueState::SuppressedBy(owners) => format!("suppressed by {}", display_names(owners).join(" and ")),
         };
-        output.push_str(&format!("\n{} {} ({}): {}, {state}", entry.fixture, entry.attribute, entry.geometry, entry.value));
+        output.push_str(&format!("\n{} {}: {}, {state}", entry.fixture, entry.attribute, entry.value));
     }
     output
 }
@@ -313,7 +324,7 @@ pub(crate) fn execute_implicit_cli_action(user: User, cli_action: &CliAction) ->
         CliAction::ProgrammerClear => respond(fixture::clear_programmer(user)),
 
         CliAction::FixtureGetType { fixture_name } => match fixture::get_fixture_type(fixture_name.clone()) {
-            Ok(fixture_type) => FixtureTypeInfo(fixture_type),
+            Ok(fixture_type) => FixtureTypeInfo(fixture_type.to_string()),
             Err(e) => respond(Err(e)),
         },
 

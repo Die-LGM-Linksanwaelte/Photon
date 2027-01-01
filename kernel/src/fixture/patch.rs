@@ -94,6 +94,21 @@ impl Fixture {
         })
     }
 
+    fn find_subfixture(&self, name: &str) -> Result<usize, FixtureError> {
+        self.fixture_type.find_subfixture(name).ok_or_else(|| FixtureError::UnknownSubfixture {
+            fixture: self.name.clone(),
+            name: name.to_string(),
+            available: self.fixture_type.subfixtures.iter().map(|subfixture| subfixture.name.clone()).collect(),
+        })
+    }
+
+    /// Returns the name of the fixture or one of its subfixtures, in the form that is used by [`Patch::find_part`].
+    pub fn name_of(&self, subfixture: Option<usize>) -> String {
+        subfixture.map_or(self.name.clone(), |index| {
+            format!("{}.{}", self.name, self.fixture_type.subfixtures[index].name)
+        })
+    }
+
     /// What clients should display for a channel: the attribute of its initial function, or of the first one that has any
     fn attribute_name(&self, channel: &Channel) -> String {
         channel.initial_function.into_iter().chain(0..channel.functions.len())
@@ -116,6 +131,22 @@ impl Patch {
 
     pub fn get(&self, id: FixtureId) -> Option<&Fixture> {
         self.fixtures.get(&id)
+    }
+
+    /// Finds a fixture or one of its subfixtures, for example `LedBar1` or `LedBar1.Pixel 5`. Returns the index of the
+    /// subfixture, or `None` for the whole fixture.
+    ///
+    /// # Errors
+    ///
+    /// * [`UnknownFixture`](FixtureError::UnknownFixture) – if there is no fixture with this name
+    /// * [`UnknownSubfixture`](FixtureError::UnknownSubfixture) – if the fixture has no such subfixture
+    pub fn find_part(&self, name: &str) -> Result<(FixtureId, &Fixture, Option<usize>), FixtureError> {
+        let Some((name, part)) = name.split_once('.') else {
+            return self.find(name).map(|(id, fixture)| (id, fixture, None));
+        };
+
+        let (id, fixture) = self.find(name)?;
+        Ok((id, fixture, Some(fixture.find_subfixture(part)?)))
     }
 
     /// # Errors

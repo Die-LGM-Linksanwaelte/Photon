@@ -19,6 +19,7 @@ impl From<&FixtureType> for FeatureCatalog {
             name: fixture_type.name.clone(),
             manufacturer: fixture_type.manufacturer.clone(),
             mode: fixture_type.mode.clone(),
+            subfixtures: fixture_type.subfixtures.clone(),
             feature_groups: fixture_type.describe_feature_groups(),
         }
     }
@@ -60,7 +61,7 @@ impl FixtureType {
         let mut feature_groups = Vec::new();
 
         for channel in &self.channels {
-            for attribute in attributes_of(channel) {
+            for attribute in channel.attributes() {
                 let group = self.attributes[attribute].feature_group.as_deref().unwrap_or(NO_GROUP);
                 find_or_add_group(&mut feature_groups, group).attributes.push(self.describe_attribute(channel, attribute));
             }
@@ -79,25 +80,13 @@ impl FixtureType {
             pretty_name: attribute.pretty_name.clone(),
             unit: attribute.unit,
             channel: channel.into(),
+            subfixture: channel.subfixture,
             functions: channel.functions.iter()
                 .filter(|function| function.attribute == Some(index))
                 .map(CatalogFunction::from)
                 .collect(),
         }
     }
-}
-
-/// The indices of all attributes of a channel, each of them only once.
-fn attributes_of(channel: &Channel) -> Vec<usize> {
-    let mut attributes = Vec::new();
-
-    for attribute in channel.functions.iter().filter_map(|function| function.attribute) {
-        if !attributes.contains(&attribute) {
-            attributes.push(attribute);
-        }
-    }
-
-    attributes
 }
 
 fn find_or_add_group<'a>(groups: &'a mut Vec<FeatureGroup>, name: &str) -> &'a mut FeatureGroup {
@@ -149,6 +138,7 @@ mod tests {
         Channel {
             name: name.into(),
             geometry_path: vec!["Base".into(), geometry.into()],
+            subfixture: None,
             dmx_break: 1,
             offsets: vec![0],
             functions,
@@ -158,7 +148,8 @@ mod tests {
 
     fn catalog(attributes: Vec<Attribute>, channels: Vec<Channel>) -> FeatureCatalog {
         FeatureCatalog::from(&FixtureType {
-            name: "N".into(), manufacturer: "M".into(), mode: "Mode".into(), attributes, channels, relations: vec![]
+            name: "N".into(), manufacturer: "M".into(), mode: "Mode".into(), attributes, channels, relations: vec![],
+            subfixtures: vec![]
         })
     }
 

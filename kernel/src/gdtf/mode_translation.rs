@@ -5,7 +5,8 @@ use gdtf_parser::data_types::{DMXRelationType, DmxValue, InitAtVerification, Mod
 use gdtf_parser::gdtf_xml_scheme::FixtureType as GdtfFixtureType;
 use gdtf_parser::gdtf_xml_scheme::dmx_modes::{ChannelFunction, DMXMode, DMXRelation};
 use crate::fixture::fixture_type::{
-    Attribute, Channel, ChannelSet, FixtureType as PhotonFixtureType, Function, ModeCondition, Relation, RelationKind
+    assign_subfixtures, Attribute, Channel, ChannelSet, FixtureType as PhotonFixtureType, Function, ModeCondition, Relation,
+    RelationKind
 };
 
 /// Functions with this attribute do nothing
@@ -28,6 +29,7 @@ pub fn translate_mode(gdtf: &GdtfFixtureType, mode_name: &str) -> Result<PhotonF
 
     let mut channels = translator.translate_channels()?;
     translator.add_mode_conditions(&mut channels)?;
+    let subfixtures = assign_subfixtures(&mut channels);
 
     Ok(PhotonFixtureType {
         name: gdtf.name.clone(),
@@ -36,6 +38,7 @@ pub fn translate_mode(gdtf: &GdtfFixtureType, mode_name: &str) -> Result<PhotonF
         relations: translator.translate_relations(mode, &channels)?,
         attributes: translator.attributes,
         channels,
+        subfixtures,
     })
 }
 
@@ -62,6 +65,7 @@ impl<'a> ModeTranslator<'a> {
         let mut channel = Channel {
             name: instance.channel.name(),
             geometry_path: instance.path.iter().map(|geometry| geometry.name()).collect(),
+            subfixture: None,
             dmx_break: instance.dmx_break,
             // GDTF starts to count at 1
             offsets: instance.addresses.iter().map(|address| address.saturating_sub(1)).collect(),
@@ -445,5 +449,14 @@ mod tests {
     #[test]
     fn unknown_modes_cause_an_error() {
         assert_eq!(translate("Extended").unwrap_err(), "Bar has no DMX mode \"Extended\". Available: Standard");
+    }
+
+    #[test]
+    fn pixels_are_subfixtures() {
+        let fixture_type = translated();
+        let names: Vec<_> = fixture_type.subfixtures.iter().map(|subfixture| subfixture.name.as_str()).collect();
+
+        assert_eq!(names, ["Pixel 1", "Pixel 2"]);
+        assert_eq!(fixture_type.channels[0].subfixture, None);
     }
 }

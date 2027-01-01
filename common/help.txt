@@ -41,7 +41,7 @@ COMMANDS:
       Sets an attribute of a fixture in your programmer. Other users have their own programmer.
 
       Parameters:
-        <name>        Fixture name
+        <name>        Name of a fixture or subfixture, see SUBFIXTURES below
         <attribute>   Name of the attribute, regardless of upper and lower case (e.g. Dimmer, Pan, Gobo1)
         <value>       See VALUE FORMATS below
 
@@ -50,6 +50,7 @@ COMMANDS:
         set spot1 Pan 45
         set spot1 Gobo1 "Gobo 3"
         set spot1 Gobo1SelectShake "Gobo 3" 80%
+        set "bar1.Pixel 5" Dimmer 50%
 
       Needed modes are set too, for example the one for a gobo rotation. Your values that don't exist in the new mode are
       removed. Attributes that belong together also get into your programmer with their current value, for example Tilt
@@ -64,6 +65,7 @@ COMMANDS:
       Examples:
         take spot1
         take spot1 Pan
+        take "bar1.Pixel 5"
 
   programmer
       Lists all values in your programmer, and whether they are live, blind or suppressed.
@@ -88,9 +90,10 @@ COMMANDS:
         clear
         clear spot1
         clear spot1 Pan
+        clear "bar1.Pixel 5"
 
   type <fixture_name>
-      Prints the fixture type of an existing fixture.
+      Prints the fixture type of an existing fixture, and its subfixtures.
       
       Example: type spot1
 
@@ -114,6 +117,16 @@ COMMANDS:
       Shuts down the kernel. Only possible in the kernel console.
 
 Names with spaces need quotes, for example "Robin Spot".
+
+--------------------------------------------------------------------------------
+SUBFIXTURES:
+  Parts of a fixture that have the same attributes, for example pixels or multiple heads, can be used on their own with
+  <fixture>.<subfixture> (e.g. "bar1.Pixel 5"). Use 'type' to list them. 'set', 'take' and 'clear' support them.
+
+  An attribute always means the closest part that has it:
+     1. The fixture or subfixture itself. 'set bar1 Dimmer' doesn't change the pixels if the bar has its own dimmer.
+     2. The subfixtures inside of it. 'set bar1 Red' changes all pixels.
+     3. Whatever contains it. 'set "bar1.Pixel 5" Zoom' changes the zoom of the whole bar.
 
 --------------------------------------------------------------------------------
 VALUE FORMATS (<value>):

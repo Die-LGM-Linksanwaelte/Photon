@@ -155,8 +155,9 @@ pub enum TcpServerMessage {
     /// Informs the client that another user has taken channels from its programmer. Its values are still there, but they
     /// are suppressed now.
     ValuesTaken {
+        /// A fixture or one of its subfixtures, for example `LedBar1.Pixel 5`.
         fixture: String,
-        /// The activation group or attribute, or `None` for the whole fixture.
+        /// The activation group or attribute, or `None` for everything.
         name: Option<String>,
         /// The name of the other user.
         by: String,

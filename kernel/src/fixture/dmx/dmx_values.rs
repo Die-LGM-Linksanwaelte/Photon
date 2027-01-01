@@ -216,6 +216,7 @@ mod tests {
         Channel {
             name: name.into(),
             geometry_path: vec!["Base".into()],
+            subfixture: None,
             dmx_break: 1,
             offsets: vec![0],
             initial_function: (!functions.is_empty()).then_some(0),
@@ -225,7 +226,8 @@ mod tests {
 
     fn fixture_type(channels: Vec<Channel>) -> FixtureType {
         FixtureType {
-            name: "N".into(), manufacturer: "M".into(), mode: "Mode".into(), attributes: vec![], channels, relations: vec![]
+            name: "N".into(), manufacturer: "M".into(), mode: "Mode".into(), attributes: vec![], channels, relations: vec![],
+            subfixtures: vec![]
         }
     }
 

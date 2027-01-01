@@ -91,8 +91,19 @@ impl TopicPayload {
     }
 }
 
+/// Implements the `Display` trait for the [`SubscribeTopic`] enum, providing a human-readable string representation.
 impl fmt::Display for SubscribeTopic {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         write!(f, "{self:?}")
+    }
+}
+
+/// Implements the `Display` trait for the [`UpdateMode`] enum, providing a human-readable string representation.
+impl fmt::Display for UpdateMode {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            UpdateMode::OnChange => f.write_str("OnChange"),
+            UpdateMode::Continuous => f.write_str("Continuous"),
+        }
     }
 }

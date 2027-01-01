@@ -25,6 +25,7 @@ use std::net::ToSocketAddrs;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{mpsc, LazyLock, OnceLock, RwLock};
+use common::networking::subscription_objects::UpdateMode;
 use virtual_keyboard::{register_keyboard_profile, KeyboardProfile, VirtualKeyboard};
 
 pub mod canvas;
@@ -193,6 +194,8 @@ pub struct Gui {
     pub tcp_write_sender: Option<Sender<TcpClientMessage>>,
     /// The current state of the TCP network connection.
     pub connection_state: ConnectionState,
+    /// Persistent application preferences and previous session information.
+    pub gui_config: configuration::GuiConfig,
     /// The active user role (e.g. Programmer, Showrunner).
     pub role: UserRole,
     /// Password input buffer for authentication (cleared after login attempts).
@@ -220,6 +223,11 @@ impl Gui {
     /// * `ctx` - The `egui::Context` reference for UI repaint signals.
     pub fn new(ctx: egui::Context) -> Self {
         icons::setup(&ctx);
+        let gui_config = configuration::GuiConfig::load(
+            &APP_CONFIG_DIR.join("gui_config.json"),
+            &APP_CONFIG_DIR.join("session.json"),
+        );
+        ctx.set_visuals(gui_config.theme.egui_visuals());
 
         let (dmx_sender, dmx_receiver) = mpsc::channel();
 
@@ -239,8 +247,8 @@ impl Gui {
             show_connection_settings: false,
             show_layout_browser: false,
             layout_manager: LayoutManagerWindow::new(),
-            server_address: "127.0.0.1".to_string(),
-            username: "Default User".to_string(),
+            server_address: gui_config.last_ip_address.clone(),
+            username: gui_config.session.username.clone(),
             next_tab_id: 1,
             dmx_receiver,
             tcp_listen_receiver: None,
@@ -248,15 +256,16 @@ impl Gui {
             ui_event_receiver,
             tcp_write_sender: None,
             connection_state: ConnectionState::Disconnected,
-            role: UserRole::Programmer,
+            role: gui_config.session.role,
             password: String::new(),
-            draft_username: String::new(),
-            draft_role: UserRole::Programmer,
+            draft_username: gui_config.session.username.clone(),
+            draft_role: gui_config.session.role,
             window_layout: APP_CONFIG_DIR.join("window_layouts/default.json"),
             device_configuration: None,
             gui_mode: GuiMode::Classic,
             canvas_layout: CanvasLayout::new(),
             virtual_keyboard: VirtualKeyboard::default(),
+            gui_config,
         };
 
         if let Some(target) = parse_args() {
@@ -269,6 +278,9 @@ impl Gui {
 
     /// Spawns the TCP client background thread to connect to the configured `server_address`.
     pub fn connect_to_server(&mut self) {
+        self.gui_config.last_ip_address = self.server_address.clone();
+        self.save_gui_config();
+
         let (tcp_write_sender, tcp_write_receiver) = mpsc::channel();
         let (tcp_listen_sender, tcp_listen_receiver) = mpsc::channel();
         self.tcp_write_sender = Some(tcp_write_sender);
@@ -295,13 +307,42 @@ impl Gui {
         });
     }
 
+    fn save_gui_config(&self) {
+        self.gui_config
+            .save(&APP_CONFIG_DIR.join("gui_config.json"));
+    }
+
     /// Renders the top menu bar containing connection options and window tab controls.
     ///
     /// # Arguments
     /// * `ctx` - The `egui::Context` reference.
     pub fn draw_top_bar(&mut self, ctx: &egui::Context) {
+        let previous_theme = self.gui_config.theme;
         egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
             egui::menu::bar(ui, |ui| {
+                ui.menu_button("Theme", |ui| {
+                    if ui
+                        .selectable_value(
+                            &mut self.gui_config.theme,
+                            eframe::Theme::Dark,
+                            "Dark",
+                        )
+                        .clicked()
+                    {
+                        ui.close_menu();
+                    }
+                    if ui
+                        .selectable_value(
+                            &mut self.gui_config.theme,
+                            eframe::Theme::Light,
+                            "Light",
+                        )
+                        .clicked()
+                    {
+                        ui.close_menu();
+                    }
+                });
+
                 ui.menu_button("Window", |ui| {
                     if ui.button("Terminal").clicked() {
                         let new_tab_id = self.next_tab_id;
@@ -346,6 +387,7 @@ impl Gui {
                     if ui.button("Universe").clicked() {
                         let event = UiEvent::SubscribeRequest {
                             topic: DMXConfiguration,
+                            update_mode: UpdateMode::OnChange,
                         };
                         if let Err(e) = self.ui_event_sender.send(event) {
                             r_log!(Error, "Failed to send UiEvent: {}", e);
@@ -435,6 +477,10 @@ impl Gui {
                 });
             })
         });
+        if self.gui_config.theme != previous_theme {
+            ctx.set_visuals(self.gui_config.theme.egui_visuals());
+            self.save_gui_config();
+        }
     }
 
     /// Renders the central docking area managing all active application tabs.
@@ -569,9 +615,21 @@ impl Gui {
                             }
 
                             ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
+                                if let Some(token) = self.gui_config.session.token {
+                                    if ui.button("Reconnect").clicked() {
+                                        if let Err(e) = self
+                                            .ui_event_sender
+                                            .send(UiEvent::ReloginRequest { token })
+                                        {
+                                            r_log!(Error, "Failed to send UiEvent: {}", e);
+                                        }
+                                    }
+                                }
                                 if ui.button("Login").clicked() {
                                     self.username = self.draft_username.clone();
-                                    self.role = self.draft_role.clone();
+                                    self.role = self.draft_role;
+                                    self.gui_config.session.username = self.username.clone();
+                                    self.gui_config.session.role = self.role;
 
                                     let event = UiEvent::LoginRequest {
                                         user_name: self.username.clone(),
@@ -717,7 +775,9 @@ impl Gui {
                     ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
                         if ui.button("Login").clicked() {
                             self.username = self.draft_username.clone();
-                            self.role = self.draft_role.clone();
+                            self.role = self.draft_role;
+                            self.gui_config.session.username = self.username.clone();
+                            self.gui_config.session.role = self.role;
 
                             let event = UiEvent::LoginRequest {
                                 user_name: self.username.clone(),
@@ -765,7 +825,7 @@ impl Gui {
                         chosen = Some(Tab::Terminal(panels::terminal::TerminalPanel::new(id, logged_in)));
                     }
                     if ui.button("Universe").clicked() {
-                        let _ = self.ui_event_sender.send(UiEvent::SubscribeRequest { topic: DMXConfiguration });
+                        let _ = self.ui_event_sender.send(UiEvent::SubscribeRequest { topic: DMXConfiguration, update_mode: UpdateMode::OnChange });
                         let id = self.next_tab_id;
                         self.next_tab_id += 1;
                         chosen = Some(Tab::Universe(panels::universe::UniversePanel::new(id)));
@@ -984,6 +1044,7 @@ impl eframe::App for Gui {
         );
         controller::handle_incoming_network_data(
             &mut self.tcp_listen_receiver,
+            &mut self.gui_config,
             &mut self.tree,
             &mut self.canvas_layout,
             &self.gui_mode);

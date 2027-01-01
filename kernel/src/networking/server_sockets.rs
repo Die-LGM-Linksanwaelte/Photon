@@ -76,6 +76,10 @@ pub fn activate_socket(port: u16) {
 /// * `stream`        - The active `TcpStream` associated with the connected client.
 /// * `connection_id` - The unique identifier assigned to this physical connection.
 fn handle_client(mut stream: TcpStream, connection_id: ConnectionID) {
+    // Otherwise TCP holds back small messages until the client has confirmed the previous one, which can take 40 ms
+    if let Err(e) = stream.set_nodelay(true) {
+        r_log!(Warning,"[Conn {}] Messages can be delayed, because TCP_NODELAY can't be set: {}", connection_id, e);
+    }
 
     match check_version_compatibility(&mut stream) {
         Err(HandshakeError::InvalidData(e)) => {

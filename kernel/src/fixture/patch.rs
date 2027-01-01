@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, LazyLock};
 use common::dmx_plan::{DmxPlan, PlannedChannel, ValueLayer};
+use common::feature_catalog::FixturePart;
 use common::fixture::{ChannelInUniverse, FixtureError, PropertyType, SimplePropertyType, MAX_CHANNEL, MAX_UNIVERSE};
 use common::networking::subscription_objects::{DMXConfigForClientState, DMXConfigurationForClient};
 use crate::fixture::dmx::PlanInput;
@@ -94,7 +95,7 @@ impl Fixture {
         })
     }
 
-    fn find_subfixture(&self, name: &str) -> Result<usize, FixtureError> {
+    fn find_subfixture(&self, name: &str) -> Result<FixturePart, FixtureError> {
         self.fixture_type.find_subfixture(name).ok_or_else(|| FixtureError::UnknownSubfixture {
             fixture: self.name.clone(),
             name: name.to_string(),
@@ -103,10 +104,8 @@ impl Fixture {
     }
 
     /// Returns the name of the fixture or one of its subfixtures, in the form that is used by [`Patch::find_part`].
-    pub fn name_of(&self, subfixture: Option<usize>) -> String {
-        subfixture.map_or(self.name.clone(), |index| {
-            format!("{}.{}", self.name, self.fixture_type.subfixtures[index].name)
-        })
+    pub fn name_of(&self, part: FixturePart) -> String {
+        self.fixture_type.subfixture(part).map_or(self.name.clone(), |subfixture| format!("{}.{}", self.name, subfixture.name))
     }
 
     /// What clients should display for a channel: the attribute of its initial function, or of the first one that has any
@@ -133,20 +132,19 @@ impl Patch {
         self.fixtures.get(&id)
     }
 
-    /// Finds a fixture or one of its subfixtures, for example `LedBar1` or `LedBar1.Pixel 5`. Returns the index of the
-    /// subfixture, or `None` for the whole fixture.
+    /// Finds a fixture or one of its subfixtures, for example `LedBar1` or `LedBar1.Pixel 5`.
     ///
     /// # Errors
     ///
     /// * [`UnknownFixture`](FixtureError::UnknownFixture) – if there is no fixture with this name
     /// * [`UnknownSubfixture`](FixtureError::UnknownSubfixture) – if the fixture has no such subfixture
-    pub fn find_part(&self, name: &str) -> Result<(FixtureId, &Fixture, Option<usize>), FixtureError> {
+    pub fn find_part(&self, name: &str) -> Result<(FixtureId, &Fixture, FixturePart), FixtureError> {
         let Some((name, part)) = name.split_once('.') else {
-            return self.find(name).map(|(id, fixture)| (id, fixture, None));
+            return self.find(name).map(|(id, fixture)| (id, fixture, FixturePart::Whole));
         };
 
         let (id, fixture) = self.find(name)?;
-        Ok((id, fixture, Some(fixture.find_subfixture(part)?)))
+        Ok((id, fixture, fixture.find_subfixture(part)?))
     }
 
     /// # Errors

@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use common::feature_catalog::FixturePart;
 use common::fixture::{ChannelDefinition, FixtureError, MAX_FINE_DEGREES};
 use common::physical_unit::PhysicalUnit;
 use crate::fixture::fixture_type::{Attribute, Channel, FixtureType, Function};
@@ -42,7 +43,7 @@ fn new_channel(definition: &ChannelDefinition, attribute: usize) -> Channel {
     let mut channel = Channel {
         name: definition.attribute.clone(),
         geometry_path: vec![GEOMETRY.to_string()],
-        subfixture: None,
+        part: FixturePart::Whole,
         dmx_break: 1,
         offsets: definition.offsets.iter().map(|offset| u32::from(*offset)).collect(),
         functions: Vec::new(),

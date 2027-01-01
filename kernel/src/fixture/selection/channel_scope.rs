@@ -1,4 +1,4 @@
-use common::feature_catalog::ChannelKey;
+use common::feature_catalog::{ChannelKey, FixturePart};
 use common::fixture::FixtureError;
 use crate::fixture::fixture_type::{FixtureType, Function};
 use crate::fixture::programmer::ChannelValues;
@@ -18,21 +18,21 @@ impl FixtureType {
     ///
     /// # Arguments
     ///
-    /// * `subfixture` - The index of the subfixture, or `None` for the whole fixture
+    /// * `part`       - The whole fixture or one of its subfixtures
     /// * `name`       - The name of an attribute or activation group, or `None` for all channels
     ///
     /// # Errors
     ///
     /// * [`UnknownAttribute`](FixtureError::UnknownAttribute) – if there is neither an attribute nor a group with this name
-    pub fn channel_scope(&self, subfixture: Option<usize>, name: Option<&str>) -> Result<ChannelScope, FixtureError> {
+    pub fn channel_scope(&self, part: FixturePart, name: Option<&str>) -> Result<ChannelScope, FixtureError> {
         let Some(name) = name else {
-            let channels = self.all_channels_of(subfixture);
+            let channels = self.all_channels_of(part);
             return Ok(self.new_scope(None, &channels, |_| true));
         };
 
-        let (name, attributes) = self.related_attributes(subfixture, name)?;
+        let (name, attributes) = self.related_attributes(part, name)?;
         let mut channels: Vec<usize> = attributes.iter()
-            .flat_map(|attribute| self.channels_of(subfixture, *attribute))
+            .flat_map(|attribute| self.channels_of(part, *attribute))
             .collect();
         channels.sort();
         channels.dedup();
@@ -70,13 +70,13 @@ impl FixtureType {
 
     /// Returns the name of the group and the indices of its attributes, or only the attribute if it has no group.
     fn related_attributes(
-        &self, subfixture: Option<usize>, name: &str
+        &self, part: FixturePart, name: &str
     ) -> Result<(String, Vec<usize>), FixtureError> {
-        let attribute = self.find_attribute(subfixture, name);
+        let attribute = self.find_attribute(part, name);
         let group = match &attribute {
             Ok(attribute) => self.attributes[*attribute].activation_group.as_ref(),
             Err(_) => (0..self.attributes.len())
-                .filter(|attribute| !self.channels_of(subfixture, *attribute).is_empty())
+                .filter(|attribute| !self.channels_of(part, *attribute).is_empty())
                 .filter_map(|attribute| self.attributes[attribute].activation_group.as_ref())
                 .find(|group| group.to_lowercase() == name.to_lowercase()),
         };
@@ -150,7 +150,7 @@ mod tests {
         Channel {
             name: name.into(),
             geometry_path: vec!["Base".into()],
-            subfixture: None,
+            part: FixturePart::Whole,
             dmx_break: 1,
             offsets: vec![0],
             functions: vec![function],
@@ -175,7 +175,7 @@ mod tests {
             relations: vec![],
             subfixtures: vec![],
         };
-        let scope = head.channel_scope(None, name)?;
+        let scope = head.channel_scope(FixturePart::Whole, name)?;
 
         Ok((scope.name.unwrap_or_default(), scope.channels.into_iter().chain(scope.mode_masters).map(|channel| channel.name).collect()))
     }

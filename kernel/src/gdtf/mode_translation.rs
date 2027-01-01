@@ -1,4 +1,5 @@
 use std::ops::RangeInclusive;
+use common::feature_catalog::FixturePart;
 use common::physical_unit::PhysicalUnit;
 use gdtf_parser::{ChannelInstance, data_types};
 use gdtf_parser::data_types::{DMXRelationType, DmxValue, InitAtVerification, ModeMasterNodePath};
@@ -65,7 +66,7 @@ impl<'a> ModeTranslator<'a> {
         let mut channel = Channel {
             name: instance.channel.name(),
             geometry_path: instance.path.iter().map(|geometry| geometry.name()).collect(),
-            subfixture: None,
+            part: FixturePart::Whole,
             dmx_break: instance.dmx_break,
             // GDTF starts to count at 1
             offsets: instance.addresses.iter().map(|address| address.saturating_sub(1)).collect(),
@@ -457,6 +458,6 @@ mod tests {
         let names: Vec<_> = fixture_type.subfixtures.iter().map(|subfixture| subfixture.name.as_str()).collect();
 
         assert_eq!(names, ["Pixel 1", "Pixel 2"]);
-        assert_eq!(fixture_type.channels[0].subfixture, None);
+        assert_eq!(fixture_type.channels[0].part, FixturePart::Whole);
     }
 }

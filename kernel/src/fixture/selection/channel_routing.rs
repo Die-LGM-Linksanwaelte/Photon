@@ -1,3 +1,4 @@
+use common::feature_catalog::FixturePart;
 use crate::fixture::fixture_type::{Channel, FixtureType};
 
 impl FixtureType {
@@ -10,51 +11,51 @@ impl FixtureType {
     ///
     /// # Arguments
     ///
-    /// * `subfixture` - The index of the subfixture, or `None` for the whole fixture
+    /// * `part`       - The whole fixture or one of its subfixtures
     /// * `attribute`  - The index of the attribute
-    pub fn channels_of(&self, subfixture: Option<usize>, attribute: usize) -> Vec<usize> {
+    pub fn channels_of(&self, part: FixturePart, attribute: usize) -> Vec<usize> {
         let has_attribute = |channel: &Channel| channel.functions.iter().any(|function| function.attribute == Some(attribute));
         let candidates: Vec<usize> = (0..self.channels.len())
             .filter(|channel| has_attribute(&self.channels[*channel]))
             .collect();
 
-        let own = self.owned_by(subfixture, &candidates);
+        let own = self.owned_by(part, &candidates);
         if !own.is_empty() {
             return own;
         }
-        let inside = self.closest_inside(subfixture, &candidates);
+        let inside = self.closest_inside(part, &candidates);
         if !inside.is_empty() {
             return inside;
         }
-        self.parents_of(subfixture)
+        self.parents_of(part)
             .map(|parent| self.owned_by(parent, &candidates))
             .find(|channels| !channels.is_empty())
             .unwrap_or_default()
     }
 
     /// Returns all channels of a subfixture, including the ones of other subfixtures inside of it.
-    pub fn all_channels_of(&self, subfixture: Option<usize>) -> Vec<usize> {
+    pub fn all_channels_of(&self, part: FixturePart) -> Vec<usize> {
         (0..self.channels.len())
             .filter(|channel| {
-                let owner = self.channels[*channel].subfixture;
-                owner == subfixture || self.parents_of(owner).any(|parent| parent == subfixture)
+                let owner = self.channels[*channel].part;
+                owner == part || self.parents_of(owner).any(|parent| parent == part)
             })
             .collect()
     }
 
-    fn owned_by(&self, subfixture: Option<usize>, channels: &[usize]) -> Vec<usize> {
-        channels.iter().copied().filter(|channel| self.channels[*channel].subfixture == subfixture).collect()
+    fn owned_by(&self, part: FixturePart, channels: &[usize]) -> Vec<usize> {
+        channels.iter().copied().filter(|channel| self.channels[*channel].part == part).collect()
     }
 
     /// Returns the channels inside of a subfixture, except for the ones that are inside of another one of the channels.
-    fn closest_inside(&self, subfixture: Option<usize>, channels: &[usize]) -> Vec<usize> {
-        let owners: Vec<Option<usize>> = channels.iter().map(|channel| self.channels[*channel].subfixture).collect();
+    fn closest_inside(&self, part: FixturePart, channels: &[usize]) -> Vec<usize> {
+        let owners: Vec<FixturePart> = channels.iter().map(|channel| self.channels[*channel].part).collect();
 
         channels.iter().copied()
             .filter(|channel| {
-                self.parents_of(self.channels[*channel].subfixture)
-                    .find(|parent| *parent == subfixture || owners.contains(parent))
-                    .is_some_and(|parent| parent == subfixture)
+                self.parents_of(self.channels[*channel].part)
+                    .find(|parent| *parent == part || owners.contains(parent))
+                    .is_some_and(|parent| parent == part)
             })
             .collect()
     }
@@ -84,7 +85,7 @@ mod tests {
         Channel {
             name: format!("{path} {attribute}"),
             geometry_path: path.split('/').map(String::from).collect(),
-            subfixture: None,
+            part: FixturePart::Whole,
             dmx_break: 1,
             offsets: vec![0],
             functions: vec![function],
@@ -121,7 +122,7 @@ mod tests {
     fn route(subfixture: &str, attribute: &str) -> Vec<String> {
         let bar = bar();
         let attribute = ATTRIBUTES.iter().position(|name| *name == attribute).unwrap();
-        bar.channels_of(bar.find_subfixture(subfixture), attribute).into_iter()
+        bar.channels_of(bar.find_subfixture(subfixture).unwrap_or_default(), attribute).into_iter()
             .map(|channel| bar.channels[channel].name.clone())
             .collect()
     }
@@ -141,7 +142,7 @@ mod tests {
         let mut bar = bar();
         bar.channels.remove(0);
         // The dimmer inside of the second pixel isn't the closest one
-        assert_eq!(bar.channels_of(None, 0), [1, 3]);
+        assert_eq!(bar.channels_of(FixturePart::Whole, 0), [1, 3]);
     }
 
     #[test]
@@ -155,14 +156,14 @@ mod tests {
     #[test]
     fn subfixtures_contain_all_channels_inside_of_them() {
         let bar = bar();
-        assert_eq!(bar.all_channels_of(None).len(), 8);
-        assert_eq!(bar.all_channels_of(bar.find_subfixture("P2")), [4, 5, 6, 7]);
+        assert_eq!(bar.all_channels_of(FixturePart::Whole).len(), 8);
+        assert_eq!(bar.all_channels_of(bar.find_subfixture("P2").unwrap()), [4, 5, 6, 7]);
     }
 
     #[test]
     fn errors_only_contain_available_attributes() {
         let bar = bar();
-        let error = bar.find_attribute(bar.find_subfixture("P1"), "Focus").unwrap_err().to_string();
+        let error = bar.find_attribute(bar.find_subfixture("P1").unwrap(), "Focus").unwrap_err().to_string();
         assert_eq!(error, "There is no attribute \"Focus\". Available: Dimmer, Red, Zoom");
     }
 }

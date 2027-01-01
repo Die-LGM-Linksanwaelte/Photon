@@ -189,6 +189,7 @@ pub fn middle_of(range: &RangeInclusive<u32>) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use common::feature_catalog::FixturePart;
     use crate::fixture::fixture_type::{ChannelSet, ModeCondition};
     use common::feature_catalog::FunctionKey;
     use AttributeValue::{Percent, Physical};
@@ -216,7 +217,7 @@ mod tests {
         Channel {
             name: name.into(),
             geometry_path: vec!["Base".into()],
-            subfixture: None,
+            part: FixturePart::Whole,
             dmx_break: 1,
             offsets: vec![0],
             initial_function: (!functions.is_empty()).then_some(0),

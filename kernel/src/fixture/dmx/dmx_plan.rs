@@ -78,6 +78,7 @@ fn add_offset((channel, universe): ChannelInUniverse, offset: u32) -> ChannelInU
 #[cfg(test)]
 mod tests {
     use super::*;
+    use common::feature_catalog::FixturePart;
     use crate::fixture::fixture_type::{Function, ModeCondition, Relation};
     use common::attribute_value::AttributeValue::Percent;
     use common::feature_catalog::FunctionKey;
@@ -98,7 +99,7 @@ mod tests {
 
     fn channel(name: &str, dmx_break: u32, offsets: Vec<u32>, functions: Vec<Function>) -> Channel {
         Channel {
-            name: name.into(), geometry_path: vec!["Base".into()], subfixture: None, dmx_break, offsets, functions, initial_function: Some(0)
+            name: name.into(), geometry_path: vec!["Base".into()], part: FixturePart::Whole, dmx_break, offsets, functions, initial_function: Some(0)
         }
     }
 

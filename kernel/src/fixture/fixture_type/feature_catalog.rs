@@ -80,7 +80,7 @@ impl FixtureType {
             pretty_name: attribute.pretty_name.clone(),
             unit: attribute.unit,
             channel: channel.into(),
-            subfixture: channel.subfixture,
+            part: channel.part,
             functions: channel.functions.iter()
                 .filter(|function| function.attribute == Some(index))
                 .map(CatalogFunction::from)
@@ -105,6 +105,7 @@ fn group_position(name: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use common::feature_catalog::FixturePart;
     use crate::fixture::fixture_type::{Attribute, ChannelSet};
     use common::physical_unit::PhysicalUnit;
 
@@ -138,7 +139,7 @@ mod tests {
         Channel {
             name: name.into(),
             geometry_path: vec!["Base".into(), geometry.into()],
-            subfixture: None,
+            part: FixturePart::Whole,
             dmx_break: 1,
             offsets: vec![0],
             functions,

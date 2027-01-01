@@ -192,10 +192,10 @@ impl FixtureEngine {
     fn set_value(
         &mut self, owner: User, fixture: &str, attribute: &str, value: &ValueInput, sessions: &Sessions
     ) -> Result<ValueState, FixtureError> {
-        let (id, fixture, subfixture) = self.patch.find_part(fixture)?;
+        let (id, fixture, part) = self.patch.find_part(fixture)?;
         let mut current = self.programmers.live_values_of(id);
         current.extend(self.own_values(owner, id));
-        let values = fixture.fixture_type.select_linked_values(subfixture, attribute, value, &current)?;
+        let values = fixture.fixture_type.select_linked_values(part, attribute, value, &current)?;
         let channels: Vec<ChannelKey> = values.iter().map(|(channel, _)| channel.clone()).collect();
 
         let suppressed_by = self.programmers.set(owner, id, values, sessions);
@@ -239,14 +239,14 @@ impl FixtureEngine {
     fn take_values(
         &mut self, owner: User, fixture: &str, name: Option<&str>, sessions: &Sessions
     ) -> Result<(), FixtureError> {
-        let (id, fixture, subfixture) = self.patch.find_part(fixture)?;
-        let scope = fixture.fixture_type.channel_scope(subfixture, name)?;
+        let (id, fixture, part) = self.patch.find_part(fixture)?;
+        let scope = fixture.fixture_type.channel_scope(part, name)?;
         self.check_not_blind(owner, sessions)?;
 
         let channels = [scope.channels, scope.mode_masters].concat();
         let lost_by = self.programmers.take(owner, id, &channels).ok_or(FixtureError::NothingToTake)?;
         self.notices.extend(lost_by.into_iter().map(|to| TakenNotice {
-            to, by: owner, fixture: fixture.name_of(subfixture), name: scope.name.clone()
+            to, by: owner, fixture: fixture.name_of(part), name: scope.name.clone()
         }));
         self.remove_unavailable_values(owner, id, &[]);
         Ok(())
@@ -260,8 +260,8 @@ impl FixtureEngine {
     }
 
     fn clear_values(&mut self, owner: User, fixture: &str, name: Option<&str>) -> Result<(), FixtureError> {
-        let (id, fixture, subfixture) = self.patch.find_part(fixture)?;
-        let scope = fixture.fixture_type.channel_scope(subfixture, name)?;
+        let (id, fixture, part) = self.patch.find_part(fixture)?;
+        let scope = fixture.fixture_type.channel_scope(part, name)?;
 
         // Other values can still need the modes
         let mut remaining = self.own_values(owner, id);
@@ -296,9 +296,9 @@ impl FixtureEngine {
         programmer.iter()
             .filter_map(|(id, channel, value, is_suppressed)| {
                 let fixture = self.patch.get(id)?;
-                let subfixture = fixture.fixture_type.channels[fixture.fixture_type.find_channel(channel)?].subfixture;
+                let part = fixture.fixture_type.channels[fixture.fixture_type.find_channel(channel)?].part;
                 Some(ProgrammerEntry {
-                    fixture: fixture.name_of(subfixture),
+                    fixture: fixture.name_of(part),
                     attribute: fixture.fixture_type.attribute_name(channel, &value.function)?.to_string(),
                     value: value.value.to_string(),
                     state: if programmer.live().is_none() {
@@ -523,6 +523,7 @@ pub fn list_fixtures() -> Vec<FixtureSummary> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use common::feature_catalog::FixturePart;
     use common::fixture::ChannelDefinition;
     use common::networking::messages::UserRole;
     use common::physical_unit::PhysicalUnit;
@@ -697,7 +698,7 @@ mod tests {
         let channel = |name: &str, offset, functions| Channel {
             name: name.into(),
             geometry_path: vec!["Base".into()],
-            subfixture: None,
+            part: FixturePart::Whole,
             dmx_break: 1,
             offsets: vec![offset],
             functions,

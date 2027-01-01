@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use common::attribute_value::{AttributeValue, FunctionValue, ValueInput};
-use common::feature_catalog::{ChannelKey, FunctionKey};
+use common::feature_catalog::{ChannelKey, FixturePart, FunctionKey};
 use common::fixture::FixtureError;
 use common::physical_unit::PhysicalUnit;
 use crate::fixture::dmx::ValueResolver;
@@ -15,7 +15,7 @@ impl FixtureType {
     ///
     /// # Arguments
     ///
-    /// * `subfixture`    - The index of the subfixture, or `None` for the whole fixture
+    /// * `part`          - The whole fixture or one of its subfixtures
     /// * `attribute`     - The name or pretty name of the attribute, regardless of upper and lower case
     /// * `input`         - The value that was entered by the user
     /// * `chosen_values` - The current values of the programmer. Channels keep their function if it supports the new value
@@ -26,15 +26,15 @@ impl FixtureType {
     /// * [`UnknownChannelSet`](FixtureError::UnknownChannelSet) – if no function of the attribute has the channel set
     /// * [`InvalidNumber`](FixtureError::InvalidNumber) – if the value is infinite or not a number
     pub fn select_values(
-        &self, subfixture: Option<usize>, attribute: &str, input: &ValueInput,
+        &self, part: FixturePart, attribute: &str, input: &ValueInput,
         chosen_values: &HashMap<ChannelKey, FunctionValue>
     ) -> Result<Vec<(ChannelKey, FunctionValue)>, FixtureError> {
         if number_of(input).is_some_and(|number| !number.is_finite()) {
             return Err(FixtureError::InvalidNumber);
         }
 
-        let index = self.find_attribute(subfixture, attribute)?;
-        let channels = self.channels_of(subfixture, index);
+        let index = self.find_attribute(part, attribute)?;
+        let channels = self.channels_of(part, index);
         let mut resolver = ValueResolver::new(self, chosen_values);
         let values: Vec<_> = channels.iter()
             .filter_map(|channel| self.select_value(&self.channels[*channel], index, input, &mut resolver))
@@ -51,8 +51,8 @@ impl FixtureType {
     /// Returns the index of an attribute that can be used on a fixture or subfixture, see [`FixtureType::channels_of`].
     ///
     /// Prefers exact names, because GDTFs can contain names that only differ in upper and lower case.
-    pub fn find_attribute(&self, subfixture: Option<usize>, name: &str) -> Result<usize, FixtureError> {
-        let is_usable = |index: usize| !self.channels_of(subfixture, index).is_empty();
+    pub fn find_attribute(&self, part: FixturePart, name: &str) -> Result<usize, FixtureError> {
+        let is_usable = |index: usize| !self.channels_of(part, index).is_empty();
         let position = |matches: &dyn Fn(&str, &str) -> bool| {
             (0..self.attributes.len()).find(|index| {
                 let attribute = &self.attributes[*index];
@@ -169,7 +169,7 @@ mod tests {
         Channel {
             name: name.into(),
             geometry_path: vec![geometry.into()],
-            subfixture: None,
+            part: FixturePart::Whole,
             dmx_break: 1,
             offsets: vec![0],
             functions,
@@ -211,7 +211,7 @@ mod tests {
     fn select(
         attribute: &str, input: ValueInput, chosen_values: &HashMap<ChannelKey, FunctionValue>
     ) -> Result<Vec<(String, String, AttributeValue)>, FixtureError> {
-        Ok(head().select_values(None, attribute, &input, chosen_values)?.into_iter()
+        Ok(head().select_values(FixturePart::Whole, attribute, &input, chosen_values)?.into_iter()
             .map(|(key, value)| (key.geometry_path.join("."), value.function.name, value.value))
             .collect())
     }
@@ -274,7 +274,7 @@ mod tests {
         let mut head = head();
         // Only available while Pan is in its upper half, which isn't the default
         head.channels[1].functions[0].mode_condition = Some(ModeCondition { channel: 0, function: None, dmx_range: 128..=255 });
-        let function = |input| head.select_values(None, "Gobo1", &input, &HashMap::new()).unwrap().remove(0).1.function.name;
+        let function = |input| head.select_values(FixturePart::Whole, "Gobo1", &input, &HashMap::new()).unwrap().remove(0).1.function.name;
 
         assert_eq!(function(ValueInput::Percent(50.0)), "Shake");
         assert_eq!(function(set("Open")), "Select");
@@ -283,7 +283,7 @@ mod tests {
     #[test]
     fn channels_keep_their_function_if_possible() {
         let shake = HashMap::from(
-            [head().select_values(None, "Gobo1", &set("Moon"), &HashMap::new()).unwrap().remove(0)]
+            [head().select_values(FixturePart::Whole, "Gobo1", &set("Moon"), &HashMap::new()).unwrap().remove(0)]
         );
         let function = |input| select("Gobo1", input, &shake).unwrap().remove(0).1;
 

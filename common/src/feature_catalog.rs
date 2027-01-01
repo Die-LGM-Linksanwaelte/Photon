@@ -25,8 +25,17 @@ pub struct Subfixture {
     pub name: String,
     /// All geometries from the whole device to the topmost one of this part.
     pub geometry_path: Vec<String>,
-    /// Index of the subfixture that contains this one. `None` if it is directly a part of the fixture.
-    pub parent: Option<usize>,
+    /// What contains this subfixture: another one, or directly the whole fixture.
+    pub parent: FixturePart,
+}
+
+/// Refers to a whole fixture or one of its subfixtures.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum FixturePart {
+    #[default]
+    Whole,
+    /// Index in the subfixtures of the fixture type.
+    Subfixture(usize),
 }
 
 /// A group of related attributes, for example `Position`.
@@ -45,8 +54,8 @@ pub struct CatalogAttribute {
     pub pretty_name: String,
     pub unit: PhysicalUnit,
     pub channel: ChannelKey,
-    /// Index of the subfixture it belongs to. `None` if it belongs to the fixture itself.
-    pub subfixture: Option<usize>,
+    /// The innermost part of the fixture that contains the channel.
+    pub part: FixturePart,
     pub functions: Vec<CatalogFunction>,
 }
 

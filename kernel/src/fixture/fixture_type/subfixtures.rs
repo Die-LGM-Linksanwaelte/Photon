@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use common::feature_catalog::Subfixture;
+use common::feature_catalog::{FixturePart, Subfixture};
 use crate::fixture::fixture_type::{Channel, FixtureType};
 
 /// Finds the parts of a fixture type that can be used on their own, and assigns every channel to the innermost one. Like
@@ -24,10 +24,10 @@ pub fn assign_subfixtures(channels: &mut [Channel]) -> Vec<Subfixture> {
 
             let index = *indices.entry(path.to_vec()).or_insert_with(|| {
                 // The names are added as soon as all subfixtures are known
-                subfixtures.push(Subfixture { name: String::new(), geometry_path: path.to_vec(), parent: channel.subfixture });
+                subfixtures.push(Subfixture { name: String::new(), geometry_path: path.to_vec(), parent: channel.part });
                 subfixtures.len() - 1
             });
-            channel.subfixture = Some(index);
+            channel.part = FixturePart::Subfixture(index);
         }
     }
 
@@ -79,7 +79,7 @@ fn add_repeated_parts(channels: &[Channel], paths: &mut HashSet<Vec<String>>) {
 /// Uses the names of the geometries, and also the ones between a subfixture and its parent if they are necessary to
 /// distinguish it from others.
 fn add_names(subfixtures: &mut [Subfixture]) {
-    let mut counts: HashMap<(Option<usize>, String), usize> = HashMap::new();
+    let mut counts: HashMap<(FixturePart, String), usize> = HashMap::new();
     for subfixture in subfixtures.iter() {
         *counts.entry(short_name(subfixture)).or_default() += 1;
     }
@@ -87,9 +87,13 @@ fn add_names(subfixtures: &mut [Subfixture]) {
     // Parents come first, so their names already exist
     for index in 0..subfixtures.len() {
         let subfixture = &subfixtures[index];
-        let parent = subfixture.parent.map(|parent| &subfixtures[parent]);
+        let parent = match subfixture.parent {
+            FixturePart::Whole => None,
+            FixturePart::Subfixture(parent) => Some(&subfixtures[parent]),
+        };
         let parent_length = parent.map_or(1, |parent| parent.geometry_path.len());
-        let start = if counts[&short_name(subfixture)] > 1 { parent_length } else { subfixture.geometry_path.len() - 1 };
+        let is_unique = counts[&short_name(subfixture)] == 1;
+        let start = if is_unique { subfixture.geometry_path.len() - 1 } else { parent_length };
 
         let names = parent.map(|parent| &parent.name).into_iter().chain(&subfixture.geometry_path[start..]);
         subfixtures[index].name = names.cloned().collect::<Vec<_>>().join(".");
@@ -97,21 +101,33 @@ fn add_names(subfixtures: &mut [Subfixture]) {
 }
 
 /// The parent and the last geometry, regardless of upper and lower case
-fn short_name(subfixture: &Subfixture) -> (Option<usize>, String) {
+fn short_name(subfixture: &Subfixture) -> (FixturePart, String) {
     (subfixture.parent, subfixture.geometry_path.last().map(|name| name.to_lowercase()).unwrap_or_default())
 }
 
 impl FixtureType {
-    /// Returns the index of a subfixture. Prefers exact names, like [`FixtureType::find_attribute`].
-    pub fn find_subfixture(&self, name: &str) -> Option<usize> {
-        self.subfixtures.iter().position(|subfixture| subfixture.name == name).or_else(|| {
-            self.subfixtures.iter().position(|subfixture| subfixture.name.to_lowercase() == name.to_lowercase())
-        })
+    /// Prefers exact names, like [`FixtureType::find_attribute`].
+    pub fn find_subfixture(&self, name: &str) -> Option<FixturePart> {
+        let position = |matches: &dyn Fn(&str) -> bool| {
+            self.subfixtures.iter().position(|subfixture| matches(&subfixture.name))
+        };
+
+        position(&|subfixture| subfixture == name)
+            .or_else(|| position(&|subfixture| subfixture.to_lowercase() == name.to_lowercase()))
+            .map(FixturePart::Subfixture)
     }
 
-    /// Returns everything that contains a subfixture, from the inside to the fixture itself, which is `None`.
-    pub fn parents_of(&self, subfixture: Option<usize>) -> impl Iterator<Item = Option<usize>> {
-        std::iter::successors(Some(subfixture), |current| current.map(|index| self.subfixtures[index].parent)).skip(1)
+    /// Returns `None` for the whole fixture.
+    pub fn subfixture(&self, part: FixturePart) -> Option<&Subfixture> {
+        match part {
+            FixturePart::Whole => None,
+            FixturePart::Subfixture(index) => Some(&self.subfixtures[index]),
+        }
+    }
+
+    /// Returns everything that contains a part, from the inside to the whole fixture.
+    pub fn parents_of(&self, part: FixturePart) -> impl Iterator<Item = FixturePart> {
+        std::iter::successors(Some(part), |current| self.subfixture(*current).map(|subfixture| subfixture.parent)).skip(1)
     }
 }
 
@@ -137,7 +153,7 @@ mod tests {
         Channel {
             name: path.into(),
             geometry_path: path.split('/').map(String::from).collect(),
-            subfixture: None,
+            part: FixturePart::Whole,
             dmx_break: 1,
             offsets: vec![0],
             functions: attributes.iter().map(function).collect(),
@@ -151,7 +167,10 @@ mod tests {
         let subfixtures = assign_subfixtures(&mut channels);
 
         channels.iter()
-            .map(|channel| channel.subfixture.map_or(String::new(), |index| subfixtures[index].name.clone()))
+            .map(|channel| match channel.part {
+                FixturePart::Whole => String::new(),
+                FixturePart::Subfixture(index) => subfixtures[index].name.clone(),
+            })
             .collect()
     }
 

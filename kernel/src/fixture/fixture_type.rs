@@ -13,7 +13,7 @@ pub use subfixtures::assign_subfixtures;
 use std::fmt;
 use std::fmt::{Display, Formatter};
 use std::ops::RangeInclusive;
-use common::feature_catalog::{ChannelKey, FunctionKey, Subfixture};
+use common::feature_catalog::{ChannelKey, FixturePart, FunctionKey, Subfixture};
 use common::physical_unit::PhysicalUnit;
 
 /// Everything the kernel needs to know about a device in one of its DMX modes. It doesn't depend on where the type comes
@@ -58,8 +58,8 @@ pub struct Channel {
     /// The names of all geometries from the whole device to the part that is controlled by this channel, including the
     /// references between them, for example `Base`, `Pixel 7`, `Led`.
     pub geometry_path: Vec<String>,
-    /// Index of the innermost subfixture that contains the channel. `None` if it belongs to the fixture itself.
-    pub subfixture: Option<usize>,
+    /// The innermost part of the fixture that contains the channel.
+    pub part: FixturePart,
     /// Devices with multiple DMX breaks have a start address for each of them. Not relevant for virtual channels.
     pub dmx_break: u32,
     /// Distances to the start address from coarse to fine, so 0 is the start address itself. Empty for virtual channels.

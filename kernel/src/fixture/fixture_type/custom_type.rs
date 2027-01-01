@@ -19,7 +19,7 @@ impl TryFrom<&common::fixture::FixtureType> for FixtureType {
             mode: String::new(),
             attributes: definition.channels.iter().map(Attribute::from).collect(),
             // Every channel has its own attribute, so both have the same index
-            channels: definition.channels.iter().enumerate().map(|(index, channel)| new_channel(channel, index)).collect(),
+            channels: definition.channels.iter().zip(0..).map(|(channel, index)| new_channel(channel, index)).collect(),
             relations: Vec::new(),
             can_have_children: true,
             subfixtures: Vec::new(),
@@ -96,12 +96,10 @@ mod tests {
     use super::*;
 
     fn translate(channels: &[(&str, &[u16])]) -> Result<FixtureType, FixtureError> {
-        FixtureType::try_from(&common::fixture::FixtureType {
-            name: "Head".into(),
-            channels: channels.iter()
-                .map(|(attribute, offsets)| ChannelDefinition { attribute: attribute.to_string(), offsets: offsets.to_vec() })
-                .collect(),
-        })
+        let channels = channels.iter().map(|(attribute, offsets)| ChannelDefinition {
+            attribute: attribute.to_string(), offsets: offsets.to_vec()
+        });
+        FixtureType::try_from(&common::fixture::FixtureType { name: "Head".into(), channels: channels.collect() })
     }
 
     #[test]

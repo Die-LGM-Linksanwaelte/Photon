@@ -10,6 +10,7 @@ use gdtf_parser::gdtf_share::{GdtfShare, ShareError};
 use crate::fixture::fixture_type::FixtureType;
 use crate::gdtf::GdtfStorage;
 use crate::gdtf::mode_translation::translate_mode;
+use crate::names::is_same_name;
 use crate::networking::notify_changed;
 
 /// The global folder with all GDTFs. Stays empty if the folder can't be opened, so the rest of the kernel still works.
@@ -99,14 +100,14 @@ pub fn load_fixture_type(gdtf: &str, mode: &str) -> Result<FixtureType, String> 
 
 /// Prefers names, so a name can't be hidden by the hash of another GDTF.
 fn find_gdtf(gdtfs: &GdtfList, search: &str) -> Result<GdtfHash, String> {
-    let lowercase = search.to_lowercase();
     let has_name = |info: &GdtfInfo| {
-        info.name.to_lowercase() == lowercase || format!("{} {}", info.manufacturer, info.name).to_lowercase() == lowercase
+        is_same_name(&info.name, search) || is_same_name(&format!("{} {}", info.manufacturer, info.name), search)
     };
 
     let mut found: Vec<_> = gdtfs.iter().filter(|(_, info)| has_name(info)).collect();
     if found.is_empty() && !search.is_empty() {
-        found = gdtfs.iter().filter(|(hash, _)| hash.to_string().starts_with(&lowercase)).collect();
+        let start = search.to_lowercase();
+        found = gdtfs.iter().filter(|(hash, _)| hash.to_string().starts_with(&start)).collect();
     }
 
     match found.as_slice() {

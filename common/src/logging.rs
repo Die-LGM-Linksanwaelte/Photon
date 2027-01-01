@@ -9,7 +9,7 @@ use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
 
 /// Defines the severity or category of a log message.
-#[derive (Debug,Clone,Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LogLevel {
     /// A background success event or system confirmation.
     SuccessEvent,
@@ -89,7 +89,7 @@ impl Logger {
 
     /// Registers a new log sink and spawns a dedicated background thread for it.
     ///
-    /// Each sink receives its own bounded [`SyncSender`]/[`Receiver`] pair and runs
+    /// Each sink receives its own bounded [`SyncSender`]/[`Receiver`](std::sync::mpsc::Receiver) pair and runs
     /// entirely independently of every other registered sink. This means a slow sink
     /// (e.g. one that waits on I/O) cannot block or delay message delivery to any
     /// other sink.
@@ -147,7 +147,8 @@ impl Logger {
 ///
 /// # Arguments
 ///
-/// * `$level` - The severity of the log, provided as a [`LogLevel`] variant (e.g., `LogLevel::Info`, `LogLevel::Warning`).
+/// * `$level` - The severity of the log, provided as a [`LogLevel`] variant (e.g., `LogLevel::Info`,
+///   `LogLevel::Warning`).
 /// * `$arg`   - A format string and an arbitrary number of formatting arguments, following standard `std::fmt` syntax.
 ///
 /// # Examples
@@ -258,31 +259,8 @@ impl FileSink {
     ///
     /// * `path` - The file path where logs should be written
     pub fn new(path: &str) -> FileSink {
-        let path_object = Path::new(path);
-
-        if path_object.exists() {
-            if let Ok(metadata) = path_object.metadata() {
-                let (time_str, prefix) = match fs::metadata(&path).and_then(|m| m.created().or_else(|_| metadata.modified())) {
-                    Ok(file_time) => {
-                        let datetime: DateTime<Local> = file_time.into();
-                        (datetime.format("%Y-%m-%d_%H-%M-%S").to_string(), "")
-                    }
-                    Err(_) => {
-                        let now = Local::now().format("%Y-%m-%d_%H-%M-%S").to_string();
-                        (now, "old_file_backuped_")
-                    }
-                };
-
-                let file_stem = path_object.file_stem().and_then(|s| s.to_str()).unwrap_or("backup");
-                let ext = path_object.extension().and_then(|s| s.to_str()).unwrap_or("log");
-
-                let archive_name = format!("{}{}_{}.{}", prefix, time_str, file_stem, ext);
-                let archive_path = path_object.with_file_name(archive_name);
-
-                if let Err(e) = fs::rename(&path_object, &archive_path) {
-                    println!("Warning: Couldnt archive old Log-File: {}", e);
-                }
-            }
+        if let Err(e) = archive_old_log(Path::new(path)) {
+            println!("Warning: Couldnt archive old Log-File: {}", e);
         }
 
         let file = OpenOptions::new()
@@ -296,6 +274,24 @@ impl FileSink {
             file: Mutex::new(file)
         }
     }
+}
+
+/// Adds the creation time to the name of a log file. Does nothing if there is no such file.
+fn archive_old_log(path: &Path) -> io::Result<()> {
+    if !path.exists() {
+        return Ok(());
+    }
+
+    let metadata = path.metadata()?;
+    let (time, prefix) = match metadata.created().or_else(|_| metadata.modified()) {
+        Ok(time) => (DateTime::<Local>::from(time), ""),
+        Err(_) => (Local::now(), "old_file_backuped_"),
+    };
+    let stem = path.file_stem().and_then(|stem| stem.to_str()).unwrap_or("backup");
+    let extension = path.extension().and_then(|extension| extension.to_str()).unwrap_or("log");
+
+    let archive_name = format!("{prefix}{}_{stem}.{extension}", time.format("%Y-%m-%d_%H-%M-%S"));
+    fs::rename(path, path.with_file_name(archive_name))
 }
 
 impl LogSink for FileSink {

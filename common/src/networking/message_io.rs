@@ -1,14 +1,11 @@
+//! Every message consists of its length (4 bytes, big endian) and its content, which is serialized with `bincode`.
+
 use std::io;
 use std::io::ErrorKind::{ConnectionAborted, InvalidData};
-use std::io::Read;
+use std::io::{Read, Write};
+use serde::Serialize;
 
-/// Maximum size in bytes of a message from a client that is not logged in, including the handshake.
-pub(super) const MAX_MESSAGE_SIZE_LOGGED_OUT: usize = 4 * 1024;
-
-/// Maximum size in bytes of a message from a logged-in client. Has to be large enough for a whole GDTF file.
-pub(super) const MAX_MESSAGE_SIZE_LOGGED_IN: usize = 256 * 1024 * 1024;
-
-/// Reads a single message, which consists of its length (4 bytes, big endian) and its content.
+/// Reads the content of a single message.
 ///
 /// The memory grows with the received bytes, so announcing a large message is not enough to reserve it.
 ///
@@ -23,7 +20,7 @@ pub(super) const MAX_MESSAGE_SIZE_LOGGED_IN: usize = 256 * 1024 * 1024;
 /// * [`ConnectionAborted`] - if the stream ended in the middle of the content
 /// * [`InvalidData`] - if the announced length exceeds `max_size`
 /// * Every other error of the stream itself
-pub(super) fn read_message(stream: &mut impl Read, max_size: usize) -> io::Result<Vec<u8>> {
+pub fn read_message(stream: &mut impl Read, max_size: usize) -> io::Result<Vec<u8>> {
     let mut len_buffer = [0u8; 4];
     stream.read_exact(&mut len_buffer)?;
     let len = u32::from_be_bytes(len_buffer) as usize;
@@ -42,6 +39,25 @@ pub(super) fn read_message(stream: &mut impl Read, max_size: usize) -> io::Resul
     }
 
     Ok(content)
+}
+
+/// Serializes and sends a single message.
+///
+/// # Arguments
+///
+/// * `stream`  - The stream to write to.
+/// * `message` - The message, for example a [`TcpClientMessage`](crate::networking::messages::TcpClientMessage).
+///
+/// # Errors
+///
+/// * [`InvalidData`] - if the message can't be serialized or is too large
+/// * Every other error of the stream itself
+pub fn write_message(stream: &mut impl Write, message: &impl Serialize) -> io::Result<()> {
+    let content = bincode::serialize(message).map_err(|e| io::Error::new(InvalidData, e))?;
+    let len = u32::try_from(content.len()).map_err(|e| io::Error::new(InvalidData, e))?;
+
+    stream.write_all(&len.to_be_bytes())?;
+    stream.write_all(&content)
 }
 
 #[cfg(test)]
@@ -68,9 +84,18 @@ mod tests {
     }
 
     #[test]
+    fn written_messages_can_be_read() {
+        let mut stream = Vec::new();
+        write_message(&mut stream, &"abc").unwrap();
+
+        let content = read_message(&mut &stream[..], 1024).unwrap();
+        assert_eq!(bincode::deserialize::<String>(&content).unwrap(), "abc");
+    }
+
+    #[test]
     fn too_large_messages_are_rejected() {
         assert_eq!(error_kind(&message(4, b"abcd"), 3), InvalidData);
-        assert_eq!(error_kind(&message(u32::MAX, b""), MAX_MESSAGE_SIZE_LOGGED_IN), InvalidData);
+        assert_eq!(error_kind(&message(u32::MAX, b""), 1024), InvalidData);
     }
 
     #[test]

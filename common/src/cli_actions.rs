@@ -4,7 +4,7 @@ use crate::attribute_value::ValueInput;
 use crate::fixture::{ChannelInUniverse, FixtureError, FixtureType, FixtureTypeSource};
 
 /// Represents the available command-line interface (CLI) actions that can be dispatched.
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub enum CliAction {
     /// Displays help information.
     Help,
@@ -142,7 +142,8 @@ pub enum CliActionResponse {
     /// The command was successful, but the values have no effect, because the whole programmer of the user is blind.
     ValuesBlind,
 
-    /// The command was successful, but at least some of the values have no effect, because others have the channels live.
+    /// The command was successful, but at least some of the values have no effect, because others have the channels
+    /// live.
     ValuesSuppressed {
         /// The names of the other users.
         by: Vec<String>,

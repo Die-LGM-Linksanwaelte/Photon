@@ -6,8 +6,8 @@ use gdtf_parser::data_types::{DMXRelationType, DmxValue, InitAtVerification, Mod
 use gdtf_parser::gdtf_xml_scheme::FixtureType as GdtfFixtureType;
 use gdtf_parser::gdtf_xml_scheme::dmx_modes::{ChannelFunction, DMXMode, DMXRelation};
 use crate::fixture::fixture_type::{
-    assign_subfixtures, Attribute, Channel, ChannelSet, FixtureType as PhotonFixtureType, Function, ModeCondition, Relation,
-    RelationKind
+    assign_subfixtures, Attribute, Channel, ChannelSet, FixtureType as PhotonFixtureType, Function, ModeCondition,
+    Relation, RelationKind
 };
 
 /// Functions with this attribute do nothing
@@ -22,8 +22,8 @@ const NO_FEATURE: &str = "NoFeature";
 ///
 /// # Errors
 ///
-/// Returns a message for the user if the mode doesn't exist. All other errors would be a bug in the `gdtf-parser` crate,
-/// because it already checks the references inside the GDTF.
+/// Returns a message for the user if the mode doesn't exist. All other errors would be a bug in the `gdtf-parser`
+/// crate, because it already checks the references inside the GDTF.
 pub fn translate_mode(gdtf: &GdtfFixtureType, mode_name: &str) -> Result<PhotonFixtureType, String> {
     let mode = gdtf.mode(mode_name).ok_or_else(|| unknown_mode(gdtf, mode_name))?;
     let mut translator = ModeTranslator { gdtf, instances: gdtf.channels(mode), attributes: Vec::new() };

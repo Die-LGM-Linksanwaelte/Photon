@@ -68,8 +68,8 @@ fn multiplied(index: usize, values: &[&PlannedValue]) -> u32 {
     start + (f64::from(value.value.saturating_sub(start)) * factor).round() as u32
 }
 
-/// The indices of the masters of a channel, including the masters of its masters. Each of them is only contained once, even
-/// if it can be reached in multiple ways, or if channels are masters of each other.
+/// The indices of the masters of a channel, including the masters of its masters. Each of them is only contained once,
+/// even if it can be reached in multiple ways, or if channels are masters of each other.
 fn all_masters(index: usize, values: &[&PlannedValue]) -> Vec<usize> {
     let mut masters = Vec::new();
     let mut remaining: Vec<usize> = values[index].masters.clone();

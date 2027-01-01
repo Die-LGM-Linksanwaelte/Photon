@@ -49,9 +49,9 @@ impl Patch {
         }
     }
 
-    /// Finds the fixtures that are meant if the user chooses something like an attribute: the fixture itself if it has it,
-    /// or else the closest ones that are attached to it, over any number of levels. It never leads to the parents, because
-    /// these are other devices.
+    /// Finds the fixtures that are meant if the user chooses something like an attribute: the fixture itself if it has
+    /// it, or else the closest ones that are attached to it, over any number of levels. It never leads to the parents,
+    /// because these are other devices.
     ///
     /// Returns all possible fixtures if none of them has it, so the caller can find out what is available instead.
     ///
@@ -102,8 +102,8 @@ mod tests {
     use common::fixture::ChannelDefinition;
     use std::sync::Arc;
 
-    /// The fixture "house" contains "truss" and "floor", "truss" contains "spot", which contains "clamp". All of them except
-    /// for "spot" are groupings.
+    /// The fixture "house" contains "truss" and "floor", "truss" contains "spot", which contains "clamp". All of them
+    /// except for "spot" are groupings.
     fn patch() -> Patch {
         let mut patch = Patch::default();
         let definition = common::fixture::FixtureType {

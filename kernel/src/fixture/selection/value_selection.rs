@@ -1,10 +1,12 @@
-use std::collections::HashMap;
 use common::attribute_value::{AttributeValue, FunctionValue, ValueInput};
 use common::feature_catalog::{ChannelKey, FixturePart, FunctionKey};
 use common::fixture::FixtureError;
+use common::helpers::without_duplicates;
 use common::physical_unit::PhysicalUnit;
 use crate::fixture::dmx::ValueResolver;
 use crate::fixture::fixture_type::{Channel, FixtureType, Function};
+use crate::fixture::programmer::ChannelValues;
+use crate::names::{find_name, is_same_name};
 
 /// GDTFs that don't define a physical range get this one
 const UNDEFINED_PHYSICAL_RANGE: (f64, f64) = (0.0, 1.0);
@@ -18,7 +20,8 @@ impl FixtureType {
     /// * `part`          - The whole fixture or one of its subfixtures
     /// * `attribute`     - The name or pretty name of the attribute, regardless of upper and lower case
     /// * `input`         - The value that was entered by the user
-    /// * `chosen_values` - The current values of the programmer. Channels keep their function if it supports the new value
+    /// * `chosen_values` - The current values of the programmer. Channels keep their function if it supports the new
+    ///   value
     ///
     /// # Errors
     ///
@@ -27,7 +30,7 @@ impl FixtureType {
     /// * [`InvalidNumber`](FixtureError::InvalidNumber) – if the value is infinite or not a number
     pub fn select_values(
         &self, part: FixturePart, attribute: &str, input: &ValueInput,
-        chosen_values: &HashMap<ChannelKey, FunctionValue>
+        chosen_values: &ChannelValues
     ) -> Result<Vec<(ChannelKey, FunctionValue)>, FixtureError> {
         if number_of(input).is_some_and(|number| !number.is_finite()) {
             return Err(FixtureError::InvalidNumber);
@@ -42,7 +45,8 @@ impl FixtureType {
 
         match input {
             ValueInput::ChannelSet { name, .. } if values.is_empty() => {
-                Err(FixtureError::UnknownChannelSet { name: name.clone(), available: self.channel_sets_of(&channels, index) })
+                let available = self.channel_sets_of(&channels, index);
+                Err(FixtureError::UnknownChannelSet { name: name.clone(), available })
             }
             _ => Ok(values),
         }
@@ -61,8 +65,8 @@ impl FixtureType {
         };
 
         position(&|attribute, _| attribute == name)
-            .or_else(|| position(&|attribute, _| is_same(attribute, name)))
-            .or_else(|| position(&|_, pretty_name| is_same(pretty_name, name)))
+            .or_else(|| position(&|attribute, _| is_same_name(attribute, name)))
+            .or_else(|| position(&|_, pretty_name| is_same_name(pretty_name, name)))
             .ok_or_else(|| FixtureError::UnknownAttribute {
                 attribute: name.to_string(),
                 available: (0..self.attributes.len())
@@ -84,7 +88,9 @@ impl FixtureType {
             .filter_map(|(index, function)| Some((index, function, self.interpret(function, input)?)))
             .collect();
         // Functions with the same priority stay in the order of the GDTF
-        candidates.sort_by_cached_key(|(index, function, _)| (Some(*index) != current, !resolver.is_available(function)));
+        candidates.sort_by_cached_key(|(index, function, _)| {
+            (Some(*index) != current, !resolver.is_available(function))
+        });
 
         let (_, function, value) = candidates.into_iter().next()?;
         Some((ChannelKey::from(channel), FunctionValue { function: FunctionKey::from(function), value }))
@@ -96,10 +102,9 @@ impl FixtureType {
             ValueInput::Number(number) if self.has_physical_values(function) => Some(AttributeValue::Physical(*number)),
             ValueInput::Number(number) | ValueInput::Percent(number) => Some(AttributeValue::Percent(*number)),
             ValueInput::ChannelSet { name, position } => {
-                let sets = &function.channel_sets;
-                sets.iter().find(|set| set.name == *name)
-                    .or_else(|| sets.iter().find(|set| is_same(&set.name, name)))
-                    .map(|set| AttributeValue::ChannelSet { name: set.name.clone(), position: *position })
+                let index = find_name(function.channel_sets.iter().map(|set| &set.name), name)?;
+                let name = function.channel_sets[index].name.clone();
+                Some(AttributeValue::ChannelSet { name, position: *position })
             }
         }
     }
@@ -114,17 +119,10 @@ impl FixtureType {
 
     /// The names of all channel sets that the channels have for an attribute, each of them only once
     fn channel_sets_of(&self, channels: &[usize], attribute: usize) -> Vec<String> {
-        let mut names: Vec<String> = Vec::new();
         let functions = channels.iter().flat_map(|channel| &self.channels[*channel].functions)
             .filter(|function| function.attribute == Some(attribute));
 
-        for set in functions.flat_map(|function| &function.channel_sets) {
-            if !names.contains(&set.name) {
-                names.push(set.name.clone());
-            }
-        }
-
-        names
+        without_duplicates(functions.flat_map(|function| &function.channel_sets).map(|set| set.name.clone()))
     }
 }
 
@@ -135,10 +133,6 @@ fn number_of(input: &ValueInput) -> Option<f64> {
     }
 }
 
-fn is_same(left: &str, right: &str) -> bool {
-    left.to_lowercase() == right.to_lowercase()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -146,34 +140,18 @@ mod tests {
     use AttributeValue::{Percent, Physical};
 
     fn attribute(name: &str, pretty_name: &str, unit: PhysicalUnit) -> Attribute {
-        Attribute { name: name.into(), pretty_name: pretty_name.into(), feature_group: None, activation_group: None, unit }
+        Attribute { pretty_name: pretty_name.into(), unit, ..Attribute::new_test(name) }
     }
 
     fn function(name: &str, attribute: usize, physical: (f64, f64), sets: &[&str]) -> Function {
+        let set = |name: &&str| {
+            ChannelSet { name: name.to_string(), dmx_range: 0..=9, physical_from: 0.0, physical_to: 0.0 }
+        };
         Function {
-            name: name.into(),
-            logical_channel: "L".into(),
-            attribute: Some(attribute),
-            dmx_range: 0..=255,
-            default: 0,
             physical_from: physical.0,
             physical_to: physical.1,
-            mode_condition: None,
-            channel_sets: sets.iter()
-                .map(|name| ChannelSet { name: name.to_string(), dmx_range: 0..=9, physical_from: 0.0, physical_to: 0.0 })
-                .collect(),
-        }
-    }
-
-    fn channel(geometry: &str, name: &str, functions: Vec<Function>) -> Channel {
-        Channel {
-            name: name.into(),
-            geometry_path: vec![geometry.into()],
-            part: FixturePart::Whole,
-            dmx_break: 1,
-            offsets: vec![0],
-            functions,
-            initial_function: Some(0),
+            channel_sets: sets.iter().map(set).collect(),
+            ..Function::new_test(name, attribute)
         }
     }
 
@@ -183,34 +161,27 @@ mod tests {
 
     /// A head with a gobo wheel and two pixels
     fn head() -> FixtureType {
-        let pixel = |name| channel(name, "Red", vec![function("Red", 2, (0.0, 1.0), &[])]);
+        let pixel = |name| Channel::new_test(name, "Red", vec![function("Red", 2, (0.0, 1.0), &[])]);
+        let attributes = vec![
+            attribute("Pan", "P", PhysicalUnit::Angle),
+            attribute("Gobo1", "G1", PhysicalUnit::None),
+            attribute("ColorAdd_R", "R", PhysicalUnit::ColorComponent),
+        ];
 
-        FixtureType {
-            name: "N".into(),
-            manufacturer: "M".into(),
-            mode: "Mode".into(),
-            attributes: vec![
-                attribute("Pan", "P", PhysicalUnit::Angle),
-                attribute("Gobo1", "G1", PhysicalUnit::None),
-                attribute("ColorAdd_R", "R", PhysicalUnit::ColorComponent),
-            ],
-            channels: vec![
-                channel("Yoke", "Pan", vec![function("Pan", 0, (-270.0, 270.0), &[])]),
-                channel("Head", "Gobo", vec![
-                    function("Select", 1, (0.0, 1.0), &["Open", "Star"]), function("Shake", 1, (0.0, 1.0), &["Star", "Moon"]),
-                ]),
-                pixel("Pixel 1"),
-                pixel("Pixel 2"),
-            ],
-            relations: vec![],
-            can_have_children: true,
-            subfixtures: vec![],
-        }
+        FixtureType::new_test(attributes, vec![
+            Channel::new_test("Yoke", "Pan", vec![function("Pan", 0, (-270.0, 270.0), &[])]),
+            Channel::new_test("Head", "Gobo", vec![
+                function("Select", 1, (0.0, 1.0), &["Open", "Star"]),
+                function("Shake", 1, (0.0, 1.0), &["Star", "Moon"]),
+            ]),
+            pixel("Pixel 1"),
+            pixel("Pixel 2"),
+        ])
     }
 
     /// The selected values as geometry, function and value
     fn select(
-        attribute: &str, input: ValueInput, chosen_values: &HashMap<ChannelKey, FunctionValue>
+        attribute: &str, input: ValueInput, chosen_values: &ChannelValues
     ) -> Result<Vec<(String, String, AttributeValue)>, FixtureError> {
         Ok(head().select_values(FixturePart::Whole, attribute, &input, chosen_values)?.into_iter()
             .map(|(key, value)| (key.geometry_path.join("."), value.function.name, value.value))
@@ -218,13 +189,14 @@ mod tests {
     }
 
     fn select_new(attribute: &str, input: ValueInput) -> Result<Vec<(String, String, AttributeValue)>, FixtureError> {
-        select(attribute, input, &HashMap::new())
+        select(attribute, input, &ChannelValues::new())
     }
 
     #[test]
     fn numbers_are_physical_if_the_attribute_has_a_unit() {
-        assert_eq!(select_new("Pan", ValueInput::Number(45.0)).unwrap(), [("Yoke".into(), "Pan".into(), Physical(45.0))]);
-        assert_eq!(select_new("Pan", ValueInput::Percent(45.0)).unwrap(), [("Yoke".into(), "Pan".into(), Percent(45.0))]);
+        let pan = |input| select_new("Pan", input).unwrap();
+        assert_eq!(pan(ValueInput::Number(45.0)), [("Yoke".into(), "Pan".into(), Physical(45.0))]);
+        assert_eq!(pan(ValueInput::Percent(45.0)), [("Yoke".into(), "Pan".into(), Percent(45.0))]);
         assert_eq!(select_new("Gobo1", ValueInput::Number(45.0)).unwrap()[0].2, Percent(45.0));
     }
 
@@ -274,8 +246,12 @@ mod tests {
     fn functions_that_fit_to_the_mode_are_preferred() {
         let mut head = head();
         // Only available while Pan is in its upper half, which isn't the default
-        head.channels[1].functions[0].mode_condition = Some(ModeCondition { channel: 0, function: None, dmx_range: 128..=255 });
-        let function = |input| head.select_values(FixturePart::Whole, "Gobo1", &input, &HashMap::new()).unwrap().remove(0).1.function.name;
+        let condition = ModeCondition { channel: 0, function: None, dmx_range: 128..=255 };
+        head.channels[1].functions[0].mode_condition = Some(condition);
+        let function = |input| {
+            let values = head.select_values(FixturePart::Whole, "Gobo1", &input, &ChannelValues::new()).unwrap();
+            values[0].1.function.name.clone()
+        };
 
         assert_eq!(function(ValueInput::Percent(50.0)), "Shake");
         assert_eq!(function(set("Open")), "Select");
@@ -283,8 +259,8 @@ mod tests {
 
     #[test]
     fn channels_keep_their_function_if_possible() {
-        let shake = HashMap::from(
-            [head().select_values(FixturePart::Whole, "Gobo1", &set("Moon"), &HashMap::new()).unwrap().remove(0)]
+        let shake = ChannelValues::from(
+            [head().select_values(FixturePart::Whole, "Gobo1", &set("Moon"), &ChannelValues::new()).unwrap().remove(0)]
         );
         let function = |input| select("Gobo1", input, &shake).unwrap().remove(0).1;
 

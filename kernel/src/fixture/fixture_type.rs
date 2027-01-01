@@ -8,6 +8,8 @@ mod custom_type;
 mod feature_catalog;
 mod known_types;
 mod subfixtures;
+#[cfg(test)]
+mod test_types;
 
 pub use known_types::KnownTypes;
 pub use subfixtures::assign_subfixtures;
@@ -16,10 +18,11 @@ use std::fmt;
 use std::fmt::{Display, Formatter};
 use std::ops::RangeInclusive;
 use common::feature_catalog::{ChannelKey, FixturePart, FunctionKey, Subfixture};
+use common::helpers::without_duplicates;
 use common::physical_unit::PhysicalUnit;
 
-/// Everything the kernel needs to know about a device in one of its DMX modes. It doesn't depend on where the type comes
-/// from, and never changes after its creation.
+/// Everything the kernel needs to know about a device in one of its DMX modes. It doesn't depend on where the type
+/// comes from, and never changes after its creation.
 ///
 /// Because of that, references inside a type are indices into its lists. Everything outside of it has to use names,
 /// which stay the same if the user switches to another mode.
@@ -66,7 +69,8 @@ pub struct Channel {
     pub part: FixturePart,
     /// Devices with multiple DMX breaks have a start address for each of them. Not relevant for virtual channels.
     pub dmx_break: u32,
-    /// Distances to the start address from coarse to fine, so 0 is the start address itself. Empty for virtual channels.
+    /// Distances to the start address from coarse to fine, so 0 is the start address itself. Empty for virtual
+    /// channels.
     pub offsets: Vec<u32>,
     pub functions: Vec<Function>,
     /// The function that is active as long as nothing is set. `None` if there are no functions.
@@ -160,12 +164,24 @@ impl FixtureType {
             .position(|channel| channel.name == key.name && channel.geometry_path == key.geometry_path)
     }
 
+    /// Returns the indices of all attributes in an activation group.
+    pub fn attributes_in_group(&self, group: &str) -> Vec<usize> {
+        (0..self.attributes.len()).filter(|attribute| self.attributes[*attribute].is_in_group(group)).collect()
+    }
+
     /// Returns the name of the attribute that is controlled by a function.
     pub fn attribute_name(&self, channel: &ChannelKey, function: &FunctionKey) -> Option<&str> {
         let channel = &self.channels[self.find_channel(channel)?];
         let function = channel.find_function(&function.logical_channel, &function.name)?;
 
         channel.functions[function].attribute.map(|attribute| self.attributes[attribute].name.as_str())
+    }
+}
+
+impl Attribute {
+    /// Whether the attribute belongs to the activation group with this name.
+    pub fn is_in_group(&self, group: &str) -> bool {
+        self.activation_group.as_deref() == Some(group)
     }
 }
 
@@ -177,15 +193,7 @@ impl Channel {
 
     /// The indices of all attributes of the channel, each of them only once.
     pub fn attributes(&self) -> Vec<usize> {
-        let mut attributes = Vec::new();
-
-        for attribute in self.functions.iter().filter_map(|function| function.attribute) {
-            if !attributes.contains(&attribute) {
-                attributes.push(attribute);
-            }
-        }
-
-        attributes
+        without_duplicates(self.functions.iter().filter_map(|function| function.attribute))
     }
 
     pub fn is_virtual(&self) -> bool {

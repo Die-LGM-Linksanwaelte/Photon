@@ -81,15 +81,8 @@ impl TopicPayload {
     }
 }
 
-
 impl fmt::Display for SubscribeTopic {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        match self {
-            SubscribeTopic::DMXConfiguration => f.write_str("DMXConfiguration"),
-            SubscribeTopic::Gdtfs => f.write_str("Gdtfs"),
-            SubscribeTopic::Fixtures => f.write_str("Fixtures"),
-            SubscribeTopic::Programmer => f.write_str("Programmer"),
-        }
+        write!(f, "{self:?}")
     }
 }
-

@@ -10,8 +10,8 @@ use crate::networking::subscription_objects::{SubscribeTopic, UpdateMode, TopicP
 /// Unique identifier for an active client session.
 pub type SessionID = u64;
 
-/// Chosen by the client for each request that gets an answer. The kernel returns it unchanged, so the client knows which
-/// answer belongs to which request.
+/// Chosen by the client for each request that gets an answer. The kernel returns it unchanged, so the client knows
+/// which answer belongs to which request.
 pub type ResponseID = u32;
 
 /// Initial payload sent by a client upon connecting to verify compatibility.
@@ -152,8 +152,8 @@ pub enum TcpServerMessage {
         data: TopicPayload,
     },
 
-    /// Informs the client that another user has taken channels from its programmer. Its values are still there, but they
-    /// are suppressed now.
+    /// Informs the client that another user has taken channels from its programmer. Its values are still there, but
+    /// they are suppressed now.
     ValuesTaken {
         /// A fixture or one of its subfixtures, for example `LedBar1.Pixel 5`.
         fixture: String,
@@ -191,7 +191,8 @@ pub enum EditableResource {
 }
 
 //This is only Temporarily here, will be moved to a different location once this location is programmed
-//Also, Interface may not belong here, that's why ist commented out, since it should be handled differently than the GUIs
+//Also, Interface may not belong here, that's why ist commented out, since it should be handled differently than the
+//GUIs
 /// Defines the permission level and operational scope of a connected user.
 #[derive(Serialize, Deserialize, Debug, Copy, Clone, PartialEq)]
 pub enum UserRole {

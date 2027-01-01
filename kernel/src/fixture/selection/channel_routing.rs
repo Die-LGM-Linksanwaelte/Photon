@@ -14,7 +14,9 @@ impl FixtureType {
     /// * `part`       - The whole fixture or one of its subfixtures
     /// * `attribute`  - The index of the attribute
     pub fn channels_of(&self, part: FixturePart, attribute: usize) -> Vec<usize> {
-        let has_attribute = |channel: &Channel| channel.functions.iter().any(|function| function.attribute == Some(attribute));
+        let has_attribute = |channel: &Channel| {
+            channel.functions.iter().any(|function| function.attribute == Some(attribute))
+        };
         let candidates: Vec<usize> = (0..self.channels.len())
             .filter(|channel| has_attribute(&self.channels[*channel]))
             .collect();
@@ -64,60 +66,23 @@ impl FixtureType {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixture::fixture_type::{assign_subfixtures, Attribute, Function};
-    use common::physical_unit::PhysicalUnit;
+    use crate::fixture::fixture_type::{Attribute, Function};
 
     const ATTRIBUTES: [&str; 4] = ["Dimmer", "Red", "Zoom", "Focus"];
 
     fn channel(path: &str, attribute: &str) -> Channel {
-        let function = Function {
-            name: attribute.into(),
-            logical_channel: "L".into(),
-            attribute: ATTRIBUTES.iter().position(|name| *name == attribute),
-            dmx_range: 0..=255,
-            default: 0,
-            physical_from: 0.0,
-            physical_to: 1.0,
-            mode_condition: None,
-            channel_sets: vec![],
-        };
-
-        Channel {
-            name: format!("{path} {attribute}"),
-            geometry_path: path.split('/').map(String::from).collect(),
-            part: FixturePart::Whole,
-            dmx_break: 1,
-            offsets: vec![0],
-            functions: vec![function],
-            initial_function: Some(0),
-        }
+        let index = ATTRIBUTES.iter().position(|name| *name == attribute).unwrap();
+        Channel::new_test(path, &format!("{path} {attribute}"), vec![Function::new_test(attribute, index)])
     }
 
     /// A bar with two pixels. Only the second one has a focus, and a part with its own dimmer.
     fn bar() -> FixtureType {
-        let mut channels = vec![
+        FixtureType::new_test(ATTRIBUTES.map(Attribute::new_test).into(), vec![
             channel("B", "Dimmer"), channel("B", "Zoom"),
             channel("B/P1", "Dimmer"), channel("B/P1", "Red"),
-            channel("B/P2", "Dimmer"), channel("B/P2/Led", "Red"), channel("B/P2/Led", "Dimmer"), channel("B/P2", "Focus"),
-        ];
-        let attribute = |name: &str| Attribute {
-            name: name.into(),
-            pretty_name: name.into(),
-            feature_group: None,
-            activation_group: None,
-            unit: PhysicalUnit::None,
-        };
-
-        FixtureType {
-            name: "Bar".into(),
-            manufacturer: "M".into(),
-            mode: "Mode".into(),
-            attributes: ATTRIBUTES.map(attribute).into(),
-            can_have_children: true,
-            subfixtures: assign_subfixtures(&mut channels),
-            channels,
-            relations: vec![],
-        }
+            channel("B/P2", "Dimmer"), channel("B/P2", "Focus"),
+            channel("B/P2/Led", "Red"), channel("B/P2/Led", "Dimmer"),
+        ])
     }
 
     fn route(subfixture: &str, attribute: &str) -> Vec<String> {

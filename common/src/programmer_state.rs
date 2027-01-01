@@ -59,7 +59,7 @@ pub struct ForeignValue {
     pub value: FunctionValue,
     /// The name of the other user.
     pub user: String,
-    /// Whether the channel has to be taken before it can be changed. Values of disconnected users stay live, but everybody
-    /// can replace them.
+    /// Whether the channel has to be taken before it can be changed. Values of disconnected users stay live, but
+    /// everybody can replace them.
     pub is_locked: bool,
 }

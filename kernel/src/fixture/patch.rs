@@ -109,10 +109,12 @@ impl Fixture {
 
     /// Returns the name of the fixture or one of its subfixtures, in the form that is used by [`Patch::find_part`].
     pub fn name_of(&self, part: FixturePart) -> String {
-        self.fixture_type.subfixture(part).map_or(self.name.clone(), |subfixture| format!("{}.{}", self.name, subfixture.name))
+        self.fixture_type.subfixture(part)
+            .map_or(self.name.clone(), |subfixture| format!("{}.{}", self.name, subfixture.name))
     }
 
-    /// What clients should display for a channel: the attribute of its initial function, or of the first one that has any
+    /// What clients should display for a channel: the attribute of its initial function, or of the first one that has
+    /// any
     fn attribute_name(&self, channel: &Channel) -> String {
         channel.initial_function.into_iter().chain(0..channel.functions.len())
             .find_map(|function| channel.functions[function].attribute)
@@ -181,8 +183,8 @@ impl Patch {
         Ok(())
     }
 
-    /// Moves a fixture to other start addresses, see [`Fixture::new`] for the possible errors. It stays where it is if an
-    /// error occurs.
+    /// Moves a fixture to other start addresses, see [`Fixture::new`] for the possible errors. It stays where it is if
+    /// an error occurs.
     pub fn move_fixture(&mut self, name: &str, addresses: &[ChannelInUniverse]) -> Result<(), FixtureError> {
         let (id, fixture) = self.find(name)?;
         let mut fixture = fixture.clone();
@@ -303,14 +305,20 @@ mod tests {
 
     /// All used channels as "universe.channel fixture attribute fine-degree"
     fn used(patch: &Patch) -> Vec<String> {
-        patch.dmx_config().iter().enumerate()
-            .flat_map(|(universe, channels)| channels.iter().enumerate().filter_map(move |(index, channel)| match channel {
-                DMXConfigurationForClient::Reserved { fixture_name, property_type, fine_degree, .. } => {
-                    Some(format!("{universe}.{index} {fixture_name} {property_type} {fine_degree}"))
-                }
-                DMXConfigurationForClient::Empty => None,
-            }))
-            .collect()
+        let describe = |channel: &DMXConfigurationForClient| match channel {
+            DMXConfigurationForClient::Reserved { fixture_name, property_type, fine_degree, .. } => {
+                Some(format!("{fixture_name} {property_type} {fine_degree}"))
+            }
+            DMXConfigurationForClient::Empty => None,
+        };
+
+        let mut used = Vec::new();
+        for (universe, channels) in patch.dmx_config().iter().enumerate() {
+            for (index, channel) in channels.iter().enumerate() {
+                used.extend(describe(channel).map(|text| format!("{universe}.{index} {text}")));
+            }
+        }
+        used
     }
 
     #[test]

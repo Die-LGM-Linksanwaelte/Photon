@@ -24,8 +24,8 @@ pub use property_type::{ColorPropertyType, PropertyType, SimplePropertyType};
 /// **Scaling note:** Must match the bit-width requirements of [`MAX_FINE_DEGREES`]
 pub type ChannelValue = u32;
 
-/// The maximum number of bytes per channel (e.g., Coarse + Fine + Ultra + Uber = 4 degrees). It is limited by the size of
-/// [`ChannelValue`].
+/// The maximum number of bytes per channel (e.g., Coarse + Fine + Ultra + Uber = 4 degrees). It is limited by the size
+/// of [`ChannelValue`].
 pub const MAX_FINE_DEGREES: usize = 4;
 
 /// The index type used to address individual DMX-Channels within a universe.

@@ -1,14 +1,15 @@
 //! # DMX Plan Module
 //!
-//! The kernel tells the interface with these types what to output. They only consist of channels, so the interface doesn't
-//! have to know anything about fixtures, attributes or mode masters.
+//! The kernel tells the interface with these types what to output. They only consist of channels, so the interface
+//! doesn't have to know anything about fixtures, attributes or mode masters.
 
 use std::collections::HashMap;
 use std::ops::RangeInclusive;
 use serde::{Deserialize, Serialize};
 use crate::fixture::{ChannelInUniverse, ChannelValue};
 
-/// All channels of all fixtures. It changes if fixtures are patched, or if a mode master changes the default of a channel.
+/// All channels of all fixtures. It changes if fixtures are patched, or if a mode master changes the default of a
+/// channel.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct DmxPlan {
     pub channels: Vec<PlannedChannel>,

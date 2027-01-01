@@ -11,8 +11,8 @@ use crate::gdtf::gdtf_info::{hash_of, info_of};
 
 /// The folder with all GDTF files, which are named after their [`GdtfHash`].
 ///
-/// Next to each `<hash>.gdtf` is a `<hash>.json` with its [`GdtfInfo`], so the GDTFs themselves don't have to be read at
-/// startup.
+/// Next to each `<hash>.gdtf` is a `<hash>.json` with its [`GdtfInfo`], so the GDTFs themselves don't have to be read
+/// at startup.
 pub struct GdtfStorage {
     folder: PathBuf,
     infos: HashMap<GdtfHash, GdtfInfo>,

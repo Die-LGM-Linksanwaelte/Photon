@@ -1,4 +1,5 @@
 use common::networking::messages::{SessionID, UserRole};
+use crate::names::is_same_name;
 use crate::networking::{ClientSession, Sessions};
 
 /// Somebody who can execute commands. The identity stays the same if a client reconnects with its token.
@@ -18,7 +19,7 @@ impl From<SessionID> for User {
 impl User {
     /// The only client that is connected, or `None` if there are none or multiple.
     pub fn single_client(sessions: &Sessions) -> Option<Self> {
-        let mut connected = sessions.iter().filter(|(_, session)| session.active_connection.is_some());
+        let mut connected = sessions.iter().filter(|(_, session)| session.is_connected());
 
         match (connected.next(), connected.next()) {
             (Some((token, _)), None) => Some(Self::Session(*token)),
@@ -28,7 +29,7 @@ impl User {
 
     /// The kernel console is always connected.
     pub fn is_connected(self, sessions: &Sessions) -> bool {
-        self == Self::Console || self.session(sessions).is_some_and(|session| session.active_connection.is_some())
+        self == Self::Console || self.session(sessions).is_some_and(ClientSession::is_connected)
     }
 
     /// Whether the user must never change the output.
@@ -36,9 +37,10 @@ impl User {
         self.session(sessions).is_some_and(|session| session.user_role == UserRole::BlindProgrammer)
     }
 
-    /// Whether the user has logged in with this name, regardless of upper and lower case. Names don't have to be unique.
+    /// Whether the user has logged in with this name, regardless of upper and lower case. Names don't have to be
+    /// unique.
     pub fn has_name(self, name: &str, sessions: &Sessions) -> bool {
-        self.session(sessions).is_some_and(|session| session.user_name.to_lowercase() == name.to_lowercase())
+        self.session(sessions).is_some_and(|session| is_same_name(&session.user_name, name))
     }
 
     /// A name that can be displayed to other users

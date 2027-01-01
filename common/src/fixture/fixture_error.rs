@@ -3,14 +3,15 @@ use std::fmt;
 use std::fmt::{Display, Formatter};
 use serde::{Deserialize, Serialize};
 use crate::fixture::{ChannelIndex, MAX_CHANNEL, MAX_UNIVERSE};
+use crate::helpers::without_duplicates;
 
 /// Errors that can occur when managing fixtures and fixture types. Can be displayed to the user.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum FixtureError {
     /// A fixture type with this name already exists.
     FixtureTypeNameAlreadyInUse(String),
-    /// The definition of a fixture type contains an attribute or a channel multiple times, or a channel has no address or
-    /// too many of them.
+    /// The definition of a fixture type contains an attribute or a channel multiple times, or a channel has no address
+    /// or too many of them.
     InvalidChannelDefinition(String),
     /// There is no fixture type with this name.
     UnknownFixtureType(String),
@@ -53,8 +54,8 @@ pub enum FixtureError {
 }
 
 impl FixtureError {
-    /// Combines the errors of two fixtures. What is available on one of them is added to the other one, everything else is
-    /// only kept from the first error.
+    /// Combines the errors of two fixtures. What is available on one of them is added to the other one, everything else
+    /// is only kept from the first error.
     pub fn combine(mut self, other: Self) -> Self {
         use FixtureError::*;
 
@@ -63,11 +64,7 @@ impl FixtureError {
         ) | (
             UnknownChannelSet { available, .. }, UnknownChannelSet { available: other, .. }
         ) = (&mut self, other) {
-            for name in other {
-                if !available.contains(&name) {
-                    available.push(name);
-                }
-            }
+            *available = without_duplicates(std::mem::take(available).into_iter().chain(other));
         }
         self
     }
@@ -98,7 +95,8 @@ impl Display for FixtureError {
                 write!(f, "\"{fixture}\" can't be attached to itself")
             }
             CircularParent { fixture, parent } => {
-                write!(f, "\"{fixture}\" can't be attached to \"{parent}\", because \"{parent}\" is already attached to it")
+                write!(f, "\"{fixture}\" can't be attached to \"{parent}\", ")?;
+                write!(f, "because \"{parent}\" is already attached to it")
             }
             WrongAddressCount { expected, given } => {
                 write!(f, "The fixture needs {expected} start addresses, one for each DMX break, but got {given}")

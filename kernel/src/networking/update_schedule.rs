@@ -23,7 +23,9 @@ impl UpdateSchedule {
     /// Returns all topics that have to be sent now.
     pub fn take_due(&mut self, now: Instant) -> Vec<SubscribeTopic> {
         let next_allowed = &mut self.next_allowed;
-        let due: Vec<_> = self.changed.extract_if(|topic| next_allowed.get(topic).is_none_or(|time| *time <= now)).collect();
+        let due: Vec<_> = self.changed
+            .extract_if(|topic| next_allowed.get(topic).is_none_or(|time| *time <= now))
+            .collect();
 
         next_allowed.extend(due.iter().map(|topic| (*topic, now + MIN_UPDATE_INTERVAL)));
         due
@@ -32,7 +34,7 @@ impl UpdateSchedule {
     /// How long nothing has to be sent, or `None` if there are no changes.
     pub fn waiting_time(&self, now: Instant) -> Option<Duration> {
         self.changed.iter()
-            .map(|topic| self.next_allowed.get(topic).map_or(Duration::ZERO, |time| time.saturating_duration_since(now)))
+            .map(|topic| self.next_allowed.get(topic).copied().unwrap_or(now).saturating_duration_since(now))
             .min()
     }
 }

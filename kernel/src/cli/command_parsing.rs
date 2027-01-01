@@ -21,9 +21,9 @@ struct Word {
 ///
 /// * `user`    - Who has entered the command
 /// * `command` - The raw command string entered by the user
-pub fn run_command(user: User, command: String) -> (LogLevel, String) {
-    match parse_cli_string(&command) {
-        Ok(command) => execute_cli_action(user, &command),
+pub fn run_command(user: User, command: &str) -> (LogLevel, String) {
+    match parse_cli_string(command) {
+        Ok(action) => execute_cli_action(user, action),
         Err(e) => (UserError, e)
     }
 }
@@ -42,97 +42,119 @@ fn parse_cli_string(command: &str) -> Result<CliAction, String> {
     let words = split_words(command)?;
     let texts: Vec<&str> = words.iter().map(|word| word.text.as_str()).collect();
 
-    match texts.as_slice() {
-        ["help", ..] => Ok(CliAction::Help),
+    if let Some(action) = parse_patch_command(&texts)? {
+        return Ok(action);
+    }
+    if let Some(action) = parse_programmer_command(&texts, &words)? {
+        return Ok(action);
+    }
+    parse_general_command(&texts)
+}
 
-        ["new", name, channels @ ..] if !channels.is_empty() && channels.len() % 2 == 0 => {
-            parse_new_fixture_type(name, channels)
+/// Parses the commands that change the fixtures themselves. Returns `None` for all others, and for wrong arguments.
+fn parse_patch_command(texts: &[&str]) -> Result<Option<CliAction>, String> {
+    Ok(Some(match texts {
+        ["new", name, channels @ ..] if !channels.is_empty() && channels.len().is_multiple_of(2) => {
+            parse_new_fixture_type(name, channels)?
         }
-        ["new", ..] => Err("Error: \"new\" needs a name for the new fixture type, and then a list of attributes with \
-            their channels.".to_string()),
-
         ["add", name, fixture_type, address] => {
-            new_add_action(name, FixtureTypeSource::Custom(fixture_type.to_string()), &[address])
+            new_add_action(name, FixtureTypeSource::Custom(fixture_type.to_string()), &[address])?
         }
         ["add", name, gdtf, mode, addresses @ ..] if !addresses.is_empty() => {
-            new_add_action(name, FixtureTypeSource::Gdtf { gdtf: gdtf.to_string(), mode: mode.to_string() }, addresses)
+            let fixture_type = FixtureTypeSource::Gdtf { gdtf: gdtf.to_string(), mode: mode.to_string() };
+            new_add_action(name, fixture_type, addresses)?
         }
-        ["add", ..] => Err("Error: \"add\" needs a name, a fixture type or a GDTF with its mode, and a start address \
-            ([universe].[channel]) as arguments. Names with spaces need quotes.".to_string()),
+        ["grouping", name] => new_add_action(name, FixtureTypeSource::Grouping, &[])?,
+        ["move", name, addresses @ ..] if !addresses.is_empty() => {
+            CliAction::FixtureMove { fixture_name: name.to_string(), new_addresses: parse_addresses(addresses)? }
+        }
+        ["remove", name] => CliAction::FixtureRemove { fixture_name: name.to_string() },
+        ["attach", name, parent] => {
+            CliAction::FixtureAttach { fixture_name: name.to_string(), parent_name: parent.to_string() }
+        }
+        ["detach", name] => CliAction::FixtureDetach { fixture_name: name.to_string() },
+        ["type", name] => CliAction::FixtureGetType { fixture_name: name.to_string() },
+        ["list_fixtures"] => CliAction::ListFixtures,
 
-        ["move", name, addresses @ ..] if !addresses.is_empty() => Ok(CliAction::FixtureMove {
-            fixture_name: name.to_string(), new_addresses: parse_addresses(addresses)?
-        }),
-        ["move", ..] => Err("Error: \"move\" needs a fixture and a start address ([universe].[channel]) as \
-            arguments".to_string()),
+        _ => return Ok(None),
+    }))
+}
 
-        ["remove", name] => Ok(CliAction::FixtureRemove { fixture_name: name.to_string() }),
-        ["remove", ..] => Err("Error: \"remove\" needs a fixture as argument".to_string()),
-
-        ["grouping", name] => new_add_action(name, FixtureTypeSource::Grouping, &[]),
-        ["grouping", ..] => Err("Error: \"grouping\" needs a name as argument. Names with spaces need quotes.".to_string()),
-
-        ["attach", name, parent] => Ok(CliAction::FixtureAttach {
-            fixture_name: name.to_string(), parent_name: parent.to_string()
-        }),
-        ["attach", ..] => Err("Error: \"attach\" needs a fixture, and the fixture or grouping it should be attached to, as \
-            arguments. Names with spaces need quotes.".to_string()),
-        ["detach", name] => Ok(CliAction::FixtureDetach { fixture_name: name.to_string() }),
-        ["detach", ..] => Err("Error: \"detach\" needs a fixture as argument".to_string()),
-
-        ["set", name, attribute, _] => Ok(CliAction::FixtureSet {
+/// Parses the commands that change values. Returns `None` for all others, and for wrong arguments.
+fn parse_programmer_command(texts: &[&str], words: &[Word]) -> Result<Option<CliAction>, String> {
+    Ok(Some(match texts {
+        ["set", name, attribute, _] => CliAction::FixtureSet {
             name: name.to_string(), attribute: attribute.to_string(), value: parse_value(&words[3])?
-        }),
-        ["set", name, attribute, channel_set, position] if position.ends_with('%') => Ok(CliAction::FixtureSet {
+        },
+        ["set", name, attribute, channel_set, position] if position.ends_with('%') => CliAction::FixtureSet {
             name: name.to_string(),
             attribute: attribute.to_string(),
             value: ValueInput::ChannelSet { name: channel_set.to_string(), position: Some(parse_percent(position)?) },
-        }),
-        ["set", ..] => Err("Error: \"set\" needs a fixture, an attribute, and a value as arguments. Names with spaces \
-            need quotes.".to_string()),
+        },
+        ["take", name] => CliAction::FixtureTake { name: name.to_string(), scope: None },
+        ["take", name, scope] => CliAction::FixtureTake { name: name.to_string(), scope: Some(scope.to_string()) },
+        ["clear"] => CliAction::ProgrammerClear,
+        ["clear", name] => CliAction::FixtureClear { name: name.to_string(), scope: None },
+        ["clear", name, scope] => CliAction::FixtureClear { name: name.to_string(), scope: Some(scope.to_string()) },
+        ["blind"] => CliAction::ProgrammerBlind,
+        ["live"] => CliAction::ProgrammerLive,
+        ["adopt"] => CliAction::ProgrammerAdopt { user_name: None },
+        ["adopt", user_name] => CliAction::ProgrammerAdopt { user_name: Some(user_name.to_string()) },
+        ["programmer"] => CliAction::ProgrammerList,
 
-        ["take", name] => Ok(CliAction::FixtureTake { name: name.to_string(), scope: None }),
-        ["take", name, scope] => Ok(CliAction::FixtureTake { name: name.to_string(), scope: Some(scope.to_string()) }),
-        ["take", ..] => Err("Error: \"take\" needs a fixture, and optionally an attribute or activation group as \
-            arguments. Names with spaces need quotes.".to_string()),
+        _ => return Ok(None),
+    }))
+}
 
-        ["clear"] => Ok(CliAction::ProgrammerClear),
-        ["clear", name] => Ok(CliAction::FixtureClear { name: name.to_string(), scope: None }),
-        ["clear", name, scope] => Ok(CliAction::FixtureClear { name: name.to_string(), scope: Some(scope.to_string()) }),
-        ["clear", ..] => Err("Error: \"clear\" needs nothing, a fixture, or a fixture and an attribute or activation group \
-            as arguments. Names with spaces need quotes.".to_string()),
-
-        ["blind"] => Ok(CliAction::ProgrammerBlind),
-        ["live"] => Ok(CliAction::ProgrammerLive),
-        ["adopt"] => Ok(CliAction::ProgrammerAdopt { user_name: None }),
-        ["adopt", user_name] => Ok(CliAction::ProgrammerAdopt { user_name: Some(user_name.to_string()) }),
-        ["adopt", ..] => Err("Error: \"adopt\" accepts at most one user name. Names with spaces need quotes.".to_string()),
-        ["programmer"] => Ok(CliAction::ProgrammerList),
-        [command @ ("blind" | "live" | "programmer"), ..] => {
-            Err(format!("Error: \"{command}\" has no arguments"))
-        }
-
-        ["type", name] => Ok(CliAction::FixtureGetType { fixture_name: name.to_string() }),
-        ["type", ..] => Err("Error: \"type\" needs a fixture as argument".to_string()),
-
-        ["list_fixtures"] => Ok(CliAction::ListFixtures),
+/// Parses everything else, and explains wrong arguments of all commands.
+fn parse_general_command(texts: &[&str]) -> Result<CliAction, String> {
+    match texts {
+        ["help", ..] => Ok(CliAction::Help),
         ["list_gdtfs"] => Ok(CliAction::ListGdtfs),
 
         // Paths can also contain spaces without quotes
         ["import", "gdtf", path @ ..] if !path.is_empty() => Ok(CliAction::ImportGdtf { rid_or_path: path.join(" ") }),
-        ["import", other, _, ..] if *other != "gdtf" => Err(format!("Error: \"{other}\" can't be imported. Use 'gdtf'.")),
-        ["import", ..] => Err("Error: \"import\" needs a type (gdtf) and a revision ID or a path as \
-            arguments".to_string()),
+        ["import", other, _, ..] if *other != "gdtf" => {
+            Err(format!("Error: \"{other}\" can't be imported. Use 'gdtf'."))
+        }
 
         ["exit"] => Ok(CliAction::Exit { save_changes: None }),
         ["exit", "save"] => Ok(CliAction::Exit { save_changes: Some(true) }),
         ["exit", "discard"] => Ok(CliAction::Exit { save_changes: Some(false) }),
-        ["exit", invalid] => Err(format!("Error: Invalid argument '{invalid}' for exit. Use 'save' or 'discard'.")),
-        ["exit", ..] => Err("Error: \"exit\" accepts at most one optional argument ('save' or 'discard').".to_string()),
+        ["exit", invalid] => {
+            Err(format!("Error: Invalid argument '{invalid}' for exit. Use 'save' or 'discard'."))
+        }
 
         [] => Err("Unknown command. Please enter help, to get a list of commands.".to_string()),
-        _ => Ok(CliAction::OtherCommands { command: texts.join(" ") }),
+        [command, ..] => match expected_arguments(command) {
+            Some(expected) => Err(format!("Error: \"{command}\" {expected}")),
+            None => Ok(CliAction::OtherCommands { command: texts.join(" ") }),
+        }
     }
+}
+
+/// Explains which arguments a command needs. Returns `None` if there is no such command.
+fn expected_arguments(command: &str) -> Option<&'static str> {
+    Some(match command {
+        "new" => "needs a name for the new fixture type, and then a list of attributes with their channels.",
+        "add" => "needs a name, a fixture type or a GDTF with its mode, and a start address ([universe].[channel]) as \
+            arguments. Names with spaces need quotes.",
+        "grouping" => "needs a name as argument. Names with spaces need quotes.",
+        "move" => "needs a fixture and a start address ([universe].[channel]) as arguments",
+        "remove" | "detach" | "type" => "needs a fixture as argument",
+        "attach" => "needs a fixture, and the fixture or grouping it should be attached to, as arguments. Names with \
+            spaces need quotes.",
+        "set" => "needs a fixture, an attribute, and a value as arguments. Names with spaces need quotes.",
+        "take" => "needs a fixture, and optionally an attribute or activation group as arguments. Names with spaces \
+            need quotes.",
+        "clear" => "needs nothing, a fixture, or a fixture and an attribute or activation group as arguments. Names \
+            with spaces need quotes.",
+        "adopt" => "accepts at most one user name. Names with spaces need quotes.",
+        "blind" | "live" | "programmer" => "has no arguments",
+        "import" => "needs a type (gdtf) and a revision ID or a path as arguments",
+        "exit" => "accepts at most one optional argument ('save' or 'discard').",
+        _ => return None,
+    })
 }
 
 /// Splits a command at its spaces, except inside of quotes.
@@ -171,11 +193,11 @@ fn split_words(command: &str) -> Result<Vec<Word>, String> {
 fn parse_new_fixture_type(name: &str, arguments: &[&str]) -> Result<CliAction, String> {
     let mut channels: Vec<ChannelDefinition> = Vec::new();
 
-    for pair in arguments.chunks_exact(2) {
-        let offset = parse_channel(pair[1])?;
-        match split_fine_degree(pair[0]) {
+    for [name, offset] in arguments.as_chunks().0 {
+        let offset = parse_channel(offset)?;
+        match split_fine_degree(name) {
             Some((attribute, fine_degree)) => add_fine_channel(&mut channels, attribute, fine_degree, offset)?,
-            None => channels.push(ChannelDefinition { attribute: pair[0].to_string(), offsets: vec![offset] }),
+            None => channels.push(ChannelDefinition { attribute: name.to_string(), offsets: vec![offset] }),
         }
     }
 
@@ -272,13 +294,8 @@ fn parse_channel(channel: &str) -> Result<ChannelIndex, String> {
 mod tests {
     use super::*;
 
-    /// The parsed action in the format of its `Debug` output, because actions can't be compared
-    fn parse(command: &str) -> String {
-        format!("{:?}", parse_cli_string(command).unwrap())
-    }
-
-    fn debug(action: CliAction) -> String {
-        format!("{action:?}")
+    fn parse(command: &str) -> CliAction {
+        parse_cli_string(command).unwrap()
     }
 
     fn assert_error(command: &str, expected: &str) {
@@ -311,9 +328,9 @@ mod tests {
             ("\"3\"", set("3", None)),
             ("\"Gobo 3\" 80%", set("Gobo 3", Some(80.0))),
         ] {
-            assert_eq!(parse(&format!("set A Pan {value}")), debug(CliAction::FixtureSet {
+            assert_eq!(parse(&format!("set A Pan {value}")), CliAction::FixtureSet {
                 name: "A".into(), attribute: "Pan".into(), value: expected
-            }));
+            });
         }
         assert_error("set A Pan 101%", "between 0% and 100%");
         assert_error("set A Gobo1 Open 101%", "between 0% and 100%");
@@ -322,14 +339,14 @@ mod tests {
 
     #[test]
     fn fixtures_can_use_custom_types_and_gdtfs() {
-        assert_eq!(parse("add A par 1.2"), debug(CliAction::FixtureAdd {
+        assert_eq!(parse("add A par 1.2"), CliAction::FixtureAdd {
             name: "A".into(), fixture_type: FixtureTypeSource::Custom("par".into()), addresses: vec![(2, 1)]
-        }));
-        assert_eq!(parse("add A \"Robin Spot\" \"Mode 1\" 1.2 3.4"), debug(CliAction::FixtureAdd {
+        });
+        assert_eq!(parse("add A \"Robin Spot\" \"Mode 1\" 1.2 3.4"), CliAction::FixtureAdd {
             name: "A".into(),
             fixture_type: FixtureTypeSource::Gdtf { gdtf: "Robin Spot".into(), mode: "Mode 1".into() },
             addresses: vec![(2, 1), (4, 3)],
-        }));
+        });
         assert_error("add A par 12", "[universe].[channel]");
         assert_error("add A par", "needs a name");
     }
@@ -340,9 +357,9 @@ mod tests {
             ChannelDefinition { attribute: attribute.into(), offsets: offsets.to_vec() }
         };
 
-        assert_eq!(parse("new head Pan 0 Pan_f 1 Pan_f2 4 my_fan 2"), debug(CliAction::FixtureNew(FixtureType {
+        assert_eq!(parse("new head Pan 0 Pan_f 1 Pan_f2 4 my_fan 2"), CliAction::FixtureNew(FixtureType {
             name: "head".into(), channels: vec![channel("Pan", &[0, 1, 4]), channel("my_fan", &[2])]
-        })));
+        }));
         assert_error("new head Pan_f 0", "coarse channel is missing");
         assert_error("new head Pan 0 Pan_f2 1", "add the lower ones first");
         assert_error("new head Pan 0 Pan_f 1 Pan_f1 2", "already exists");
@@ -353,7 +370,7 @@ mod tests {
 
     #[test]
     fn import_paths_can_contain_spaces() {
-        let expected = debug(CliAction::ImportGdtf { rid_or_path: "/a b.gdtf".into() });
+        let expected = CliAction::ImportGdtf { rid_or_path: "/a b.gdtf".into() };
 
         assert_eq!(parse("import gdtf /a b.gdtf"), expected);
         assert_eq!(parse("import gdtf \"/a b.gdtf\""), expected);
@@ -363,12 +380,10 @@ mod tests {
 
     #[test]
     fn channels_can_be_taken_and_cleared_with_or_without_a_scope() {
-        let parse = |command| parse_cli_string(command).unwrap().to_string();
-
-        assert_eq!(parse("take A"), "take A");
-        assert_eq!(parse("take A PanTilt"), "take A PanTilt");
+                assert_eq!(parse("take A").to_string(), "take A");
+        assert_eq!(parse("take A PanTilt").to_string(), "take A PanTilt");
         for command in ["clear", "clear A", "clear A Pan", "adopt", "adopt Anna"] {
-            assert_eq!(parse(command), command);
+            assert_eq!(parse(command).to_string(), command);
         }
         assert_error("adopt Default User", "need quotes");
         assert_error("take", "needs a fixture");
@@ -377,12 +392,12 @@ mod tests {
 
     #[test]
     fn fixtures_can_be_attached_to_groupings() {
-        assert_eq!(parse("grouping \"Truss 1\""), debug(CliAction::FixtureAdd {
+        assert_eq!(parse("grouping \"Truss 1\""), CliAction::FixtureAdd {
             name: "Truss 1".into(), fixture_type: FixtureTypeSource::Grouping, addresses: vec![]
-        }));
-        assert_eq!(parse("attach A \"Truss 1\""), debug(CliAction::FixtureAttach {
+        });
+        assert_eq!(parse("attach A \"Truss 1\""), CliAction::FixtureAttach {
             fixture_name: "A".into(), parent_name: "Truss 1".into()
-        }));
-        assert_eq!(parse("detach A"), debug(CliAction::FixtureDetach { fixture_name: "A".into() }));
+        });
+        assert_eq!(parse("detach A"), CliAction::FixtureDetach { fixture_name: "A".into() });
     }
 }

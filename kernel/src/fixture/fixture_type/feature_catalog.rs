@@ -63,7 +63,8 @@ impl FixtureType {
         for channel in &self.channels {
             for attribute in channel.attributes() {
                 let group = self.attributes[attribute].feature_group.as_deref().unwrap_or(NO_GROUP);
-                find_or_add_group(&mut feature_groups, group).attributes.push(self.describe_attribute(channel, attribute));
+                let description = self.describe_attribute(channel, attribute);
+                find_or_add_group(&mut feature_groups, group).attributes.push(description);
             }
         }
         // Keeps the order of the device for all groups with the same position
@@ -105,54 +106,27 @@ fn group_position(name: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use common::feature_catalog::FixturePart;
     use crate::fixture::fixture_type::{Attribute, ChannelSet};
-    use common::physical_unit::PhysicalUnit;
 
     fn attribute(name: &str, feature_group: Option<&str>) -> Attribute {
         Attribute {
-            name: name.into(),
             pretty_name: format!("Pretty {name}"),
             feature_group: feature_group.map(String::from),
-            activation_group: None,
-            unit: PhysicalUnit::None,
+            ..Attribute::new_test(name)
         }
     }
 
     fn function(name: &str, attribute: Option<usize>, physical_to: f64) -> Function {
-        Function {
-            name: name.into(),
-            logical_channel: "L".into(),
-            attribute,
-            dmx_range: 0..=255,
-            default: 0,
-            physical_from: 0.0,
-            physical_to,
-            mode_condition: None,
-            channel_sets: vec![ChannelSet {
-                name: "Set".into(), dmx_range: 0..=9, physical_from: 0.0, physical_to: 0.0
-            }],
-        }
+        let set = ChannelSet { name: "Set".into(), dmx_range: 0..=9, physical_from: 0.0, physical_to: 0.0 };
+        Function { attribute, physical_to, channel_sets: vec![set], ..Function::new_test(name, 0) }
     }
 
     fn channel(geometry: &str, name: &str, functions: Vec<Function>) -> Channel {
-        Channel {
-            name: name.into(),
-            geometry_path: vec!["Base".into(), geometry.into()],
-            part: FixturePart::Whole,
-            dmx_break: 1,
-            offsets: vec![0],
-            functions,
-            initial_function: Some(0),
-        }
+        Channel::new_test(&format!("Base/{geometry}"), name, functions)
     }
 
     fn catalog(attributes: Vec<Attribute>, channels: Vec<Channel>) -> FeatureCatalog {
-        FeatureCatalog::from(&FixtureType {
-            name: "N".into(), manufacturer: "M".into(), mode: "Mode".into(), attributes, channels, relations: vec![],
-            can_have_children: true,
-            subfixtures: vec![]
-        })
+        FeatureCatalog::from(&FixtureType::new_test(attributes, channels))
     }
 
     /// All groups as "group: attribute (geometry) functions"
@@ -197,8 +171,9 @@ mod tests {
     #[test]
     fn every_pixel_has_its_own_attribute() {
         let pixel = |name| channel(name, "Red", vec![function("Red", Some(0), 1.0)]);
+        let catalog = catalog(vec![attribute("Red", Some("Color"))], vec![pixel("Pixel 1"), pixel("Pixel 2")]);
 
-        assert_eq!(overview(&catalog(vec![attribute("Red", Some("Color"))], vec![pixel("Pixel 1"), pixel("Pixel 2")])), [
+        assert_eq!(overview(&catalog), [
             "Color: Red (Base.Pixel 1) Red", "Color: Red (Base.Pixel 2) Red",
         ]);
     }

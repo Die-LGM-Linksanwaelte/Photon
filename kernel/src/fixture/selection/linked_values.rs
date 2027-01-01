@@ -9,8 +9,8 @@ use crate::fixture::programmer::ChannelValues;
 
 impl FixtureType {
     /// Like [`FixtureType::select_values`], but with everything that belongs to the value:
-    /// - The mode masters that are needed by the chosen functions. They keep their value if it already fits. Channels that
-    ///   don't have the attribute in this mode are left out.
+    /// - The mode masters that are needed by the chosen functions. They keep their value if it already fits. Channels
+    ///   that don't have the attribute in this mode are left out.
     /// - The current values of the other attributes in the activation group, for example `Tilt` if `Pan` is set.
     ///
     /// # Arguments
@@ -26,7 +26,8 @@ impl FixtureType {
     pub fn select_linked_values(
         &self, part: FixturePart, attribute: &str, input: &ValueInput, current: &ChannelValues
     ) -> Result<Vec<(ChannelKey, FunctionValue)>, FixtureError> {
-        let mut links = ValueLinks { fixture_type: self, values: current.clone(), linked: vec![false; self.channels.len()] };
+        let linked = vec![false; self.channels.len()];
+        let mut links = ValueLinks { fixture_type: self, values: current.clone(), linked };
 
         // Decides the mode, because the same attribute can need another mode on each channel
         links.add_first(self.select_values(part, attribute, input, current)?);
@@ -50,11 +51,13 @@ impl FixtureType {
             .collect()
     }
 
-    /// The function and value that result in a DMX value. They still mean the same if the user switches to another mode.
+    /// The function and value that result in a DMX value. They still mean the same if the user switches to another
+    /// mode.
     fn to_function_value(&self, channel: &Channel, value: ResolvedValue) -> Option<FunctionValue> {
         let function = &channel.functions[value.function?];
+        let value = self.to_attribute_value(function, value.value);
 
-        Some(FunctionValue { function: FunctionKey::from(function), value: self.to_attribute_value(function, value.value) })
+        Some(FunctionValue { function: FunctionKey::from(function), value })
     }
 
     /// The opposite of [`Function::to_dmx`]. Prefers the value that is the easiest to understand.
@@ -208,16 +211,15 @@ impl FixtureType {
     fn is_in_group(&self, channel: usize, value: ResolvedValue, group: &str) -> bool {
         value.function
             .and_then(|function| self.channels[channel].functions[function].attribute)
-            .is_some_and(|attribute| self.attributes[attribute].activation_group.as_deref() == Some(group))
+            .is_some_and(|attribute| self.attributes[attribute].is_in_group(group))
     }
 
-    /// Returns all channels that belong to the same activation group as the selected ones, from the perspective of their
-    /// parts of the fixture. For example the other colors of the same pixel, or `Pan` of the whole fixture for `Tilt` of a head.
+    /// Returns all channels that belong to the same activation group as the selected ones, from the perspective of
+    /// their parts of the fixture. For example the other colors of the same pixel, or `Pan` of the whole fixture for
+    /// `Tilt` of a head.
     fn group_channels(&self, selected: &[usize], group: &str) -> BTreeSet<usize> {
         let parts: BTreeSet<FixturePart> = selected.iter().map(|channel| self.channels[*channel].part).collect();
-        let attributes: Vec<usize> = (0..self.attributes.len())
-            .filter(|attribute| self.attributes[*attribute].activation_group.as_deref() == Some(group))
-            .collect();
+        let attributes = self.attributes_in_group(group);
 
         parts.into_iter()
             .flat_map(|part| attributes.iter().flat_map(move |attribute| self.channels_of(part, *attribute)))
@@ -258,32 +260,15 @@ fn position_in(range: &RangeInclusive<u32>, value: u32) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixture::fixture_type::{assign_subfixtures, Attribute, ChannelSet};
-    use common::physical_unit::PhysicalUnit;
+    use crate::fixture::fixture_type::{Attribute, ChannelSet};
     use ValueInput::Percent;
 
     fn attribute(name: &str, group: Option<&str>) -> Attribute {
-        Attribute {
-            name: name.into(),
-            pretty_name: name.into(),
-            feature_group: None,
-            activation_group: group.map(String::from),
-            unit: PhysicalUnit::None,
-        }
+        Attribute { activation_group: group.map(String::from), ..Attribute::new_test(name) }
     }
 
     fn function(name: &str, attribute: usize, dmx_range: RangeInclusive<u32>) -> Function {
-        Function {
-            name: name.into(),
-            logical_channel: "L".into(),
-            attribute: Some(attribute),
-            default: *dmx_range.start(),
-            dmx_range,
-            physical_from: 0.0,
-            physical_to: 1.0,
-            mode_condition: None,
-            channel_sets: vec![],
-        }
+        Function { default: *dmx_range.start(), dmx_range, ..Function::new_test(name, attribute) }
     }
 
     /// A function that needs a function of another channel
@@ -291,29 +276,11 @@ mod tests {
         Function { mode_condition: Some(ModeCondition { channel, function: Some(master), dmx_range }), ..function }
     }
 
-    fn channel(path: &[&str], name: &str, functions: Vec<Function>) -> Channel {
-        Channel {
-            name: name.into(),
-            geometry_path: path.iter().map(|name| name.to_string()).collect(),
-            part: FixturePart::Whole,
-            dmx_break: 1,
-            offsets: vec![0],
-            functions,
-            initial_function: Some(0),
-        }
-    }
-
-    fn fixture_type(attributes: Vec<Attribute>, mut channels: Vec<Channel>) -> FixtureType {
-        FixtureType {
-            name: "N".into(),
-            manufacturer: "M".into(),
-            mode: "Mode".into(),
-            attributes,
-            can_have_children: true,
-            subfixtures: assign_subfixtures(&mut channels),
-            channels,
-            relations: vec![],
-        }
+    /// Sets an attribute of the whole fixture, together with everything that belongs to it
+    fn select(
+        fixture_type: &FixtureType, attribute: &str, percent: f64, current: &ChannelValues
+    ) -> Vec<(ChannelKey, FunctionValue)> {
+        fixture_type.select_linked_values(FixturePart::Whole, attribute, &Percent(percent), current).unwrap()
     }
 
     /// A gobo position that is an index or a rotation, depending on a mode that depends on another channel
@@ -322,12 +289,19 @@ mod tests {
             dependent(function("Index", 0, 0..=255), 1, 0, 0..=127),
             dependent(function("Rotate", 1, 0..=255), 1, 1, 128..=255),
         ];
-        let mode = vec![function("IndexMode", 2, 0..=127), dependent(function("RotateMode", 2, 128..=255), 2, 1, 200..=255)];
+        let mode = vec![
+            function("IndexMode", 2, 0..=127),
+            dependent(function("RotateMode", 2, 128..=255), 2, 1, 200..=255),
+        ];
         let main = vec![function("Off", 3, 0..=199), function("On", 3, 200..=255)];
 
-        fixture_type(
+        FixtureType::new_test(
             vec![attribute("Index", None), attribute("Rotate", None), attribute("Mode", None), attribute("Main", None)],
-            vec![channel(&["B"], "Pos", position), channel(&["B"], "Mode", mode), channel(&["B"], "Main", main)],
+            vec![
+                Channel::new_test("B", "Pos", position),
+                Channel::new_test("B", "Mode", mode),
+                Channel::new_test("B", "Main", main),
+            ],
         )
     }
 
@@ -347,7 +321,7 @@ mod tests {
     #[test]
     fn modes_are_set_over_multiple_stages() {
         let gobo = gobo_type();
-        let values = gobo.select_linked_values(FixturePart::Whole, "Rotate", &Percent(50.0), &ChannelValues::new()).unwrap();
+        let values = select(&gobo, "Rotate", 50.0, &ChannelValues::new());
 
         assert_eq!(describe(&gobo, &values), ["Pos Rotate 128", "Mode RotateMode 191", "Main On 227"]);
         assert!(gobo.unavailable_channels(&values.into_iter().collect()).is_empty());
@@ -356,20 +330,20 @@ mod tests {
     #[test]
     fn fitting_modes_keep_their_value() {
         let gobo = gobo_type();
-        let values = gobo.select_linked_values(FixturePart::Whole, "Index", &Percent(50.0), &ChannelValues::new()).unwrap();
+        let values = select(&gobo, "Index", 50.0, &ChannelValues::new());
         assert_eq!(describe(&gobo, &values), ["Pos Index 128", "Mode IndexMode 0"]);
 
-        let current = gobo.select_linked_values(FixturePart::Whole, "Main", &Percent(100.0), &ChannelValues::new()).unwrap();
+        let current = select(&gobo, "Main", 100.0, &ChannelValues::new());
         // The first function of the attribute
         assert_eq!(describe(&gobo, &current), ["Main Off 199"]);
-        let values = gobo.select_linked_values(FixturePart::Whole, "Rotate", &Percent(0.0), &current.into_iter().collect()).unwrap();
+        let values = select(&gobo, "Rotate", 0.0, &current.into_iter().collect());
         assert_eq!(describe(&gobo, &values)[2], "Main On 227");
     }
 
     #[test]
     fn changed_modes_make_values_unavailable() {
         let gobo = gobo_type();
-        let mut values: ChannelValues = gobo.select_linked_values(FixturePart::Whole, "Rotate", &Percent(50.0), &ChannelValues::new()).unwrap()
+        let mut values: ChannelValues = select(&gobo, "Rotate", 50.0, &ChannelValues::new())
             .into_iter().collect();
         values.extend(gobo.select_values(FixturePart::Whole, "Main", &Percent(0.0), &ChannelValues::new()).unwrap());
 
@@ -381,48 +355,50 @@ mod tests {
     #[test]
     fn channels_without_the_attribute_in_the_decided_mode_are_left_out() {
         // The effect is on the first channel in the one mode, and on the second channel in the other one
-        let effects = fixture_type(vec![attribute("Effect", None), attribute("Mode", None)], vec![
-            channel(&["B"], "First", vec![dependent(function("E1", 0, 0..=255), 2, 1, 128..=255)]),
-            channel(&["B"], "Second", vec![dependent(function("E2", 0, 0..=255), 2, 0, 0..=127)]),
-            channel(&["B"], "Mode", vec![function("M1", 1, 0..=127), function("M2", 1, 128..=255)]),
+        let effects = FixtureType::new_test(vec![attribute("Effect", None), attribute("Mode", None)], vec![
+            Channel::new_test("B", "First", vec![dependent(function("E1", 0, 0..=255), 2, 1, 128..=255)]),
+            Channel::new_test("B", "Second", vec![dependent(function("E2", 0, 0..=255), 2, 0, 0..=127)]),
+            Channel::new_test("B", "Mode", vec![function("M1", 1, 0..=127), function("M2", 1, 128..=255)]),
         ]);
 
-        let values = effects.select_linked_values(FixturePart::Whole, "Effect", &Percent(100.0), &ChannelValues::new()).unwrap();
+        let values = select(&effects, "Effect", 100.0, &ChannelValues::new());
         assert_eq!(describe(&effects, &values), ["Second E2 255", "Mode M1 0"]);
 
         let key = ChannelKey::from(&effects.channels[2]);
-        let mode = effects.to_function_value(&effects.channels[2], ResolvedValue { value: 200, function: Some(1) }).unwrap();
-        let values = effects.select_linked_values(FixturePart::Whole, "Effect", &Percent(100.0), &[(key, mode)].into()).unwrap();
+        let mode = ResolvedValue { value: 200, function: Some(1) };
+        let mode = effects.to_function_value(&effects.channels[2], mode).unwrap();
+        let values = select(&effects, "Effect", 100.0, &[(key, mode)].into());
         assert_eq!(describe(&effects, &values), ["First E1 255", "Mode M2 200"]);
     }
 
     #[test]
     fn circular_modes_end() {
-        let circular = fixture_type(vec![attribute("A", None), attribute("B", None)], vec![
-            channel(&["B"], "A", vec![dependent(function("A", 0, 0..=255), 1, 0, 100..=200)]),
-            channel(&["B"], "B", vec![dependent(function("B", 1, 0..=255), 0, 0, 100..=200)]),
+        let circular = FixtureType::new_test(vec![attribute("A", None), attribute("B", None)], vec![
+            Channel::new_test("B", "A", vec![dependent(function("A", 0, 0..=255), 1, 0, 100..=200)]),
+            Channel::new_test("B", "B", vec![dependent(function("B", 1, 0..=255), 0, 0, 100..=200)]),
         ]);
 
-        let values = circular.select_linked_values(FixturePart::Whole, "A", &Percent(0.0), &ChannelValues::new()).unwrap();
+        let values = select(&circular, "A", 0.0, &ChannelValues::new());
         assert_eq!(describe(&circular, &values), ["A A 0", "B B 150"]);
     }
 
     #[test]
     fn single_attributes_of_a_group_belong_together_across_geometries() {
         let position = || Some("PanTilt");
-        let head = fixture_type(
+        let head = FixtureType::new_test(
             vec![attribute("Pan", position()), attribute("Tilt", position()), attribute("Dimmer", None)],
             vec![
-                channel(&["B", "Yoke"], "Pan", vec![function("Pan", 0, 0..=255)]),
-                channel(&["B", "Yoke", "Head"], "Tilt", vec![function("Tilt", 1, 0..=255)]),
-                channel(&["B", "Yoke", "Head"], "Dimmer", vec![function("Dimmer", 2, 0..=255)]),
+                Channel::new_test("B/Yoke", "Pan", vec![function("Pan", 0, 0..=255)]),
+                Channel::new_test("B/Yoke/Head", "Tilt", vec![function("Tilt", 1, 0..=255)]),
+                Channel::new_test("B/Yoke/Head", "Dimmer", vec![function("Dimmer", 2, 0..=255)]),
             ]
         );
-        let tilt = head.select_values(FixturePart::Whole, "Tilt", &Percent(20.0), &ChannelValues::new()).unwrap().into_iter().collect();
+        let tilt = head.select_values(FixturePart::Whole, "Tilt", &Percent(20.0), &ChannelValues::new()).unwrap();
+        let tilt = tilt.into_iter().collect();
 
-        let values = head.select_linked_values(FixturePart::Whole, "Pan", &Percent(100.0), &tilt).unwrap();
+        let values = select(&head, "Pan", 100.0, &tilt);
         assert_eq!(describe(&head, &values), ["Yoke.Pan Pan 255", "Yoke.Head.Tilt Tilt 51"]);
-        let values = head.select_linked_values(FixturePart::Whole, "Dimmer", &Percent(100.0), &tilt).unwrap();
+        let values = select(&head, "Dimmer", 100.0, &tilt);
         assert_eq!(describe(&head, &values), ["Yoke.Head.Dimmer Dimmer 255"]);
     }
 
@@ -433,27 +409,29 @@ mod tests {
         for pixel in ["P1", "P2"] {
             // Both colors need a mode of the whole fixture
             let color = |name, attribute| dependent(function(name, attribute, 0..=255), 4, 0, 128..=255);
-            channels.push(channel(&["B", pixel, "R"], "Red", vec![color("Red", 0)]));
-            channels.push(channel(&["B", pixel, "G"], "Green", vec![color("Green", 1)]));
+            channels.push(Channel::new_test(&format!("B/{pixel}/R"), "Red", vec![color("Red", 0)]));
+            channels.push(Channel::new_test(&format!("B/{pixel}/G"), "Green", vec![color("Green", 1)]));
         }
-        channels.push(channel(&["B"], "Mode", vec![function("Mode", 2, 0..=255)]));
-        let bar = fixture_type(vec![attribute("Red", color()), attribute("Green", color()), attribute("Mode", None)], channels);
+        channels.push(Channel::new_test("B", "Mode", vec![function("Mode", 2, 0..=255)]));
+        let attributes = vec![attribute("Red", color()), attribute("Green", color()), attribute("Mode", None)];
+        let bar = FixtureType::new_test(attributes, channels);
         let select = |part| {
             let values = bar.select_linked_values(part, "Red", &Percent(100.0), &ChannelValues::new()).unwrap();
             describe(&bar, &values)
         };
 
-        assert_eq!(select(bar.find_subfixture("P2").unwrap()), ["P2.R.Red Red 255", "P2.G.Green Green 0", "Mode Mode 191"]);
+        let pixel = bar.find_subfixture("P2").unwrap();
+        assert_eq!(select(pixel), ["P2.R.Red Red 255", "P2.G.Green Green 0", "Mode Mode 191"]);
         assert_eq!(select(FixturePart::Whole).len(), 5);
     }
 
     #[test]
     fn groups_contain_attributes_of_parents_and_subfixtures() {
         let position = || Some("PanTilt");
-        let heads = fixture_type(vec![attribute("Pan", position()), attribute("Tilt", position())], vec![
-            channel(&["B"], "Pan", vec![function("Pan", 0, 0..=255)]),
-            channel(&["B", "H1"], "Tilt", vec![function("Tilt", 1, 0..=255)]),
-            channel(&["B", "H2"], "Tilt", vec![function("Tilt", 1, 0..=255)]),
+        let heads = FixtureType::new_test(vec![attribute("Pan", position()), attribute("Tilt", position())], vec![
+            Channel::new_test("B", "Pan", vec![function("Pan", 0, 0..=255)]),
+            Channel::new_test("B/H1", "Tilt", vec![function("Tilt", 1, 0..=255)]),
+            Channel::new_test("B/H2", "Tilt", vec![function("Tilt", 1, 0..=255)]),
         ]);
         let select = |part, attribute| {
             let values = heads.select_linked_values(part, attribute, &Percent(100.0), &ChannelValues::new()).unwrap();

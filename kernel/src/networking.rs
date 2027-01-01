@@ -14,11 +14,14 @@
 //!   on their subscriptions.
 //! * [`update_schedule`] - Limits how often the same topic is sent.
 //! * [`server_sockets`] - Binds the network socket, orchestrates individual client worker threads,
-//!   and splits streams into independent, asynchronous read and write loops to handle client RPCs,
-//!   CLI commands, and real-time state synchronization.
-//! * [`message_reader`] - Reads single length-prefixed messages and limits their size.
+//!   and splits streams into independent, asynchronous read and write loops.
+//! * [`handshake`] - Checks whether a new client uses the same version of the protocol.
+//! * [`authentication`] - Starts, resumes and ends sessions.
+//! * [`request_handling`] - Routes the messages of clients to the rest of the kernel and returns the answers.
+mod authentication;
 mod connection_engine;
-mod message_reader;
+mod handshake;
+mod request_handling;
 mod server_sockets;
 mod subscriptions;
 mod update_schedule;

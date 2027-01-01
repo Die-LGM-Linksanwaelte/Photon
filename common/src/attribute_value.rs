@@ -28,8 +28,8 @@ impl Display for AttributeValue {
     }
 }
 
-/// The value of a channel. The function is necessary, because multiple functions can have the same attribute and the same
-/// physical range, for example `Gobo 1 Index` and `Gobo 1 Shake`.
+/// The value of a channel. The function is necessary, because multiple functions can have the same attribute and the
+/// same physical range, for example `Gobo 1 Index` and `Gobo 1 Shake`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FunctionValue {
     pub function: FunctionKey,

@@ -18,34 +18,39 @@ pub(super) enum FixtureCommand {
     RemoveFixture { name: String, reply_to: Reply },
     /// Attaches a fixture to another one, or detaches it if there is no parent.
     SetParent { name: String, parent: Option<String>, reply_to: Reply },
-    /// Sets an attribute of a fixture in the programmer of the owner.
+    /// Uses or changes the values of a user.
+    Programmer { user: User, command: ProgrammerCommand },
+    /// Removes the programmer of a session that has ended.
+    EndProgrammer { user: User, reply_to: Reply },
+    GetType { fixture: String, reply_to: Sender<Result<Arc<FixtureType>, FixtureError>> },
+    /// The answer is `None` if there is no type with this ID.
+    GetTypeById { id: FixtureTypeId, reply_to: Sender<Option<Arc<FixtureType>>> },
+    ListFixtures { reply_to: Sender<Vec<FixtureSummary>> },
+}
+
+/// Commands for the programmer of a single user
+pub(super) enum ProgrammerCommand {
+    /// Sets an attribute of a fixture.
     SetValue {
-        owner: User,
         fixture: String,
         attribute: String,
         value: ValueInput,
         reply_to: Sender<Result<ValueState, FixtureError>>,
     },
-    /// Makes channels live, even if somebody else has them live. The name can be an attribute or an activation group, or
-    /// `None` for the whole fixture.
-    TakeValues { owner: User, fixture: String, name: Option<String>, reply_to: Reply },
-    /// Removes the values of a fixture. The name has the same meaning as for [`TakeValues`](Self::TakeValues).
-    ClearValues { owner: User, fixture: String, name: Option<String>, reply_to: Reply },
-    ClearProgrammer { owner: User, reply_to: Reply },
-    /// Removes the programmer of a session that has ended.
-    EndProgrammer { owner: User, reply_to: Reply },
+    /// Makes channels live, even if somebody else has them live. The scope can be an attribute or an activation group,
+    /// or `None` for the whole fixture.
+    TakeValues { fixture: String, scope: Option<String>, reply_to: Reply },
+    /// Removes the values of a fixture. The scope has the same meaning as for [`TakeValues`](Self::TakeValues).
+    ClearValues { fixture: String, scope: Option<String>, reply_to: Reply },
+    ClearAll { reply_to: Reply },
     /// The answer is the number of values that were live before.
-    GoBlind { owner: User, reply_to: Sender<Result<usize, FixtureError>> },
-    GoLive { owner: User, reply_to: Sender<Result<ValueState, FixtureError>> },
-    /// Moves the values of disconnected users to the programmer of the owner. Without a name, it adopts all of them.
-    AdoptProgrammers { owner: User, name: Option<String>, reply_to: Reply },
-    ListProgrammer { owner: User, reply_to: Sender<Vec<ProgrammerEntry>> },
-    /// Everything the client of the owner has to know about the current values.
-    GetProgrammerState { owner: User, reply_to: Sender<ProgrammerState> },
-    GetType { fixture: String, reply_to: Sender<Result<Arc<FixtureType>, FixtureError>> },
-    /// The answer is `None` if there is no type with this ID.
-    GetTypeById { id: FixtureTypeId, reply_to: Sender<Option<Arc<FixtureType>>> },
-    ListFixtures { reply_to: Sender<Vec<FixtureSummary>> },
+    GoBlind { reply_to: Sender<Result<usize, FixtureError>> },
+    GoLive { reply_to: Sender<Result<ValueState, FixtureError>> },
+    /// Moves the values of disconnected users to this programmer, or only of the ones with this name.
+    Adopt { user_name: Option<String>, reply_to: Reply },
+    List { reply_to: Sender<Vec<ProgrammerEntry>> },
+    /// Everything the client of the user has to know about the current values.
+    GetState { reply_to: Sender<ProgrammerState> },
 }
 
 /// The type of a new fixture
@@ -62,8 +67,8 @@ pub enum ValueState {
     Live,
     /// The whole programmer of the user is blind.
     Blind,
-    /// At least some of the values have no effect, because these users have the channels live. Empty if the channel is free
-    /// again, but the value wasn't made live yet.
+    /// At least some of the values have no effect, because these users have the channels live. Empty if the channel is
+    /// free again, but the value wasn't made live yet.
     SuppressedBy(Vec<User>),
 }
 
@@ -86,5 +91,12 @@ pub struct TakenNotice {
     /// A fixture or subfixture
     pub fixture: String,
     /// The activation group or attribute, or `None` for everything
-    pub name: Option<String>,
+    pub scope: Option<String>,
+}
+
+/// The state of new values, depending on the users who have their channels live
+impl From<Vec<User>> for ValueState {
+    fn from(suppressed_by: Vec<User>) -> Self {
+        if suppressed_by.is_empty() { Self::Live } else { Self::SuppressedBy(suppressed_by) }
+    }
 }

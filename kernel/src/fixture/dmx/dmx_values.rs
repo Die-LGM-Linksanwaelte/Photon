@@ -1,8 +1,8 @@
-use std::collections::HashMap;
 use std::ops::RangeInclusive;
-use common::attribute_value::{AttributeValue, FunctionValue};
+use common::attribute_value::AttributeValue;
 use common::feature_catalog::ChannelKey;
 use crate::fixture::fixture_type::{Channel, FixtureType, Function};
+use crate::fixture::programmer::ChannelValues;
 
 /// The value of a channel together with the function it belongs to
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -30,8 +30,8 @@ impl ResolvedChannel {
 
 impl FixtureType {
     #[allow(dead_code)] //TODO Remove as soon as clients can see the current values
-    /// Calculates the DMX values of all channels, in the same order and in the resolution of each channel. Relations are
-    /// not included.
+    /// Calculates the DMX values of all channels, in the same order and in the resolution of each channel. Relations
+    /// are not included.
     ///
     /// Channels without a usable value have the default that is valid in the current mode. A value isn't usable if its
     /// function or channel set doesn't exist, for example because the DMX mode was switched.
@@ -39,19 +39,20 @@ impl FixtureType {
     /// # Arguments
     ///
     /// * `chosen_values` - The values that were chosen by the user
-    pub fn dmx_values(&self, chosen_values: &HashMap<ChannelKey, FunctionValue>) -> Vec<u32> {
+    pub fn dmx_values(&self, chosen_values: &ChannelValues) -> Vec<u32> {
         self.resolve_values(chosen_values).iter().map(|channel| channel.current().value).collect()
     }
 
     /// Like [`FixtureType::dmx_values`], but with the functions, and with the defaults of channels with a chosen value.
-    pub fn resolve_values(&self, chosen_values: &HashMap<ChannelKey, FunctionValue>) -> Vec<ResolvedChannel> {
+    pub fn resolve_values(&self, chosen_values: &ChannelValues) -> Vec<ResolvedChannel> {
         let mut resolver = ValueResolver::new(self, chosen_values);
 
         (0..self.channels.len()).map(|channel| resolver.resolve(channel)).collect()
     }
 
     #[allow(dead_code)] //TODO Remove as soon as clients can see the current values
-    /// Returns the index of the function that is active on a channel. `None` if the channel is in a gap between functions.
+    /// Returns the index of the function that is active on a channel. `None` if the channel is in a gap between
+    /// functions.
     ///
     /// # Arguments
     ///
@@ -74,13 +75,13 @@ impl FixtureType {
 /// Calculates the values in the necessary order, because the default of a channel can depend on its mode master.
 pub struct ValueResolver<'a> {
     fixture_type: &'a FixtureType,
-    chosen_values: &'a HashMap<ChannelKey, FunctionValue>,
+    chosen_values: &'a ChannelValues,
     /// `None` if the channel isn't calculated yet
     channels: Vec<Option<ResolvedChannel>>,
 }
 
 impl<'a> ValueResolver<'a> {
-    pub fn new(fixture_type: &'a FixtureType, chosen_values: &'a HashMap<ChannelKey, FunctionValue>) -> Self {
+    pub fn new(fixture_type: &'a FixtureType, chosen_values: &'a ChannelValues) -> Self {
         Self { fixture_type, chosen_values, channels: vec![None; fixture_type.channels.len()] }
     }
 
@@ -128,7 +129,7 @@ impl<'a> ValueResolver<'a> {
 
 impl Channel {
     /// The value that was chosen by the user. `None` if there is none, or if it isn't usable.
-    pub fn chosen_value(&self, chosen_values: &HashMap<ChannelKey, FunctionValue>) -> Option<ResolvedValue> {
+    pub fn chosen_value(&self, chosen_values: &ChannelValues) -> Option<ResolvedValue> {
         // Most fixtures have no values, and creating the key is much slower than this check
         if chosen_values.is_empty() {
             return None;
@@ -152,7 +153,8 @@ impl Channel {
 }
 
 impl Function {
-    /// Converts a value to DMX, in the resolution of the channel. Values outside of the function are limited to its range.
+    /// Converts a value to DMX, in the resolution of the channel. Values outside of the function are limited to its
+    /// range.
     ///
     /// Returns `None` if the function has no such value: The channel set doesn't exist, or the function has no physical
     /// range.
@@ -189,48 +191,28 @@ pub fn middle_of(range: &RangeInclusive<u32>) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use common::feature_catalog::FixturePart;
+    use common::attribute_value::FunctionValue;
     use crate::fixture::fixture_type::{ChannelSet, ModeCondition};
     use common::feature_catalog::FunctionKey;
     use AttributeValue::{Percent, Physical};
 
     fn function(name: &str, dmx_range: RangeInclusive<u32>, default: u32) -> Function {
-        Function {
-            name: name.into(),
-            logical_channel: "L".into(),
-            attribute: Some(0),
-            dmx_range,
-            default,
-            physical_from: 0.0,
-            physical_to: 1.0,
-            mode_condition: None,
-            channel_sets: vec![],
-        }
+        Function { dmx_range, default, ..Function::new_test(name, 0) }
     }
 
     /// A function that needs the given value range, and optionally a function, of the channel
-    fn dependent(function: Function, channel: usize, master: Option<usize>, dmx_range: RangeInclusive<u32>) -> Function {
+    fn dependent(
+        function: Function, channel: usize, master: Option<usize>, dmx_range: RangeInclusive<u32>
+    ) -> Function {
         Function { mode_condition: Some(ModeCondition { channel, function: master, dmx_range }), ..function }
     }
 
     fn channel(name: &str, functions: Vec<Function>) -> Channel {
-        Channel {
-            name: name.into(),
-            geometry_path: vec!["Base".into()],
-            part: FixturePart::Whole,
-            dmx_break: 1,
-            offsets: vec![0],
-            initial_function: (!functions.is_empty()).then_some(0),
-            functions,
-        }
+        Channel::new_test("Base", name, functions)
     }
 
     fn fixture_type(channels: Vec<Channel>) -> FixtureType {
-        FixtureType {
-            name: "N".into(), manufacturer: "M".into(), mode: "Mode".into(), attributes: vec![], channels, relations: vec![],
-            can_have_children: true,
-            subfixtures: vec![]
-        }
+        FixtureType::new_test(vec![], channels)
     }
 
     /// A gobo channel, which gets switched from selection (0-127) to rotation (128-255) by the mode channel
@@ -244,7 +226,7 @@ mod tests {
         ])
     }
 
-    fn set(values: &[(&str, &str, AttributeValue)]) -> HashMap<ChannelKey, FunctionValue> {
+    fn set(values: &[(&str, &str, AttributeValue)]) -> ChannelValues {
         values.iter().map(|(channel, function, value)| (
             ChannelKey { geometry_path: vec!["Base".into()], name: channel.to_string() },
             FunctionValue {

@@ -7,7 +7,7 @@ use common::networking::messages::{TcpServerMessage, SessionID};
 use common::networking::subscription_objects::{DMXConfigForClientState, SubscribeTopic, TopicPayload};
 use crate::fixture::get_programmer_state;
 use crate::gdtf::list_gdtfs;
-use crate::networking::connection_engine::{sessions, SERVER_STATE};
+use crate::networking::connection_engine::{sessions, sessions_mut};
 use crate::networking::update_schedule::UpdateSchedule;
 use crate::user::User;
 
@@ -20,20 +20,15 @@ struct ContinuousBuffer {
     fixtures: Vec<FixtureSummary>,
 }
 
-impl ContinuousBuffer {
-    /// Initializes a new, empty continuous buffer.
-    fn new() -> Self {
-        Self {
-            dmx_config: vec![vec![]],
-            fixtures: vec![],
-        }
+impl Default for ContinuousBuffer {
+    /// Starts with a single empty universe.
+    fn default() -> Self {
+        Self { dmx_config: vec![vec![]], fixtures: vec![] }
     }
 }
 
 /// Thread-safe static instance of the [`ContinuousBuffer`].
-static CONTINUOUS_BUFFER: LazyLock<RwLock<ContinuousBuffer>> =
-LazyLock::new(|| RwLock::new(ContinuousBuffer::new()));
-
+static CONTINUOUS_BUFFER: LazyLock<RwLock<ContinuousBuffer>> = LazyLock::new(RwLock::default);
 
 /// A task for the update thread.
 enum UpdateRequest {
@@ -58,26 +53,26 @@ static UPDATE_SENDER: LazyLock<Sender<UpdateRequest>> = LazyLock::new(|| {
 /// * `token` - The unique session identifier of the requesting client.
 /// * `topic` - The specific engine state topic the client wishes to monitor.
 pub fn add_subscription(token: SessionID, topic: SubscribeTopic) {
-    if let Some(session) = SERVER_STATE.write().unwrap().get_mut(&token) {
-        session.subscriptions.push(topic);
+    if let Some(session) = sessions_mut().get_mut(&token) {
+        session.subscriptions.insert(topic);
         request_update(UpdateRequest::Subscribed(token, topic));
     }
 }
 
-/// Removes all subscriptions of a client session to a topic.
+/// Removes the subscription of a client session to a topic.
 ///
 /// # Arguments
 ///
 /// * `token` - The unique session identifier of the requesting client.
 /// * `topic` - The topic the client no longer wants to monitor.
 pub fn remove_subscription(token: SessionID, topic: SubscribeTopic) {
-    if let Some(session) = SERVER_STATE.write().unwrap().get_mut(&token) {
-        session.subscriptions.retain(|subscribed_topic| *subscribed_topic != topic);
+    if let Some(session) = sessions_mut().get_mut(&token) {
+        session.subscriptions.remove(&topic);
     }
 }
 
-/// Sends the current state of all subscribed topics to a session that was resumed, because it has missed all changes in the
-/// meantime.
+/// Sends the current state of all subscribed topics to a session that was resumed, because it has missed all changes in
+/// the meantime.
 ///
 /// # Arguments
 ///
@@ -173,7 +168,7 @@ fn wait_for_request(
 /// All connected sessions that have subscribed to a topic.
 fn subscribers_of(topic: SubscribeTopic) -> Vec<SessionID> {
     sessions().iter()
-        .filter(|(_, session)| session.active_connection.is_some() && session.subscriptions.contains(&topic))
+        .filter(|(_, session)| session.is_connected() && session.subscriptions.contains(&topic))
         .map(|(token, _)| *token)
         .collect()
 }
@@ -181,8 +176,7 @@ fn subscribers_of(topic: SubscribeTopic) -> Vec<SessionID> {
 fn send_current_state(token: SessionID, topic: SubscribeTopic) {
     let data = current_payload(topic, token.into());
 
-    if let Some((sender, _)) = sessions().get(&token).and_then(|session| session.active_connection.as_ref()) {
-        // The connection can end at any time
-        let _ = sender.send(TcpServerMessage::TopicUpdate { data });
+    if let Some(session) = sessions().get(&token) {
+        session.send(TcpServerMessage::TopicUpdate { data });
     }
 }

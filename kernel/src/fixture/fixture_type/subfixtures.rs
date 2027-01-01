@@ -1,11 +1,13 @@
 use std::collections::{HashMap, HashSet};
 use common::feature_catalog::{FixturePart, Subfixture};
 use crate::fixture::fixture_type::{Channel, FixtureType};
+use crate::names::find_name;
 
-/// Finds the parts of a fixture type that can be used on their own, and assigns every channel to the innermost one. Like
-/// in grandMA3, they only exist if an attribute exists multiple times:
+/// Finds the parts of a fixture type that can be used on their own, and assigns every channel to the innermost one.
+/// Like in grandMA3, they only exist if an attribute exists multiple times:
 /// - In multiple branches of a geometry, for example pixels: Each of these branches is a subfixture.
-/// - In a geometry and in a part of it, for example a dimmer for everything and one on the beam: The part is a subfixture.
+/// - In a geometry and in a part of it, for example a dimmer for everything and one on the beam: The part is a
+///   subfixture.
 ///
 /// Attributes that exist multiple times on the same geometry can't be separated.
 pub fn assign_subfixtures(channels: &mut [Channel]) -> Vec<Subfixture> {
@@ -24,7 +26,8 @@ pub fn assign_subfixtures(channels: &mut [Channel]) -> Vec<Subfixture> {
 
             let index = *indices.entry(path.to_vec()).or_insert_with(|| {
                 // The names are added as soon as all subfixtures are known
-                subfixtures.push(Subfixture { name: String::new(), geometry_path: path.to_vec(), parent: channel.part });
+                let name = String::new();
+                subfixtures.push(Subfixture { name, geometry_path: path.to_vec(), parent: channel.part });
                 subfixtures.len() - 1
             });
             channel.part = FixturePart::Subfixture(index);
@@ -106,15 +109,8 @@ fn short_name(subfixture: &Subfixture) -> (FixturePart, String) {
 }
 
 impl FixtureType {
-    /// Prefers exact names, like [`FixtureType::find_attribute`].
     pub fn find_subfixture(&self, name: &str) -> Option<FixturePart> {
-        let position = |matches: &dyn Fn(&str) -> bool| {
-            self.subfixtures.iter().position(|subfixture| matches(&subfixture.name))
-        };
-
-        position(&|subfixture| subfixture == name)
-            .or_else(|| position(&|subfixture| subfixture.to_lowercase() == name.to_lowercase()))
-            .map(FixturePart::Subfixture)
+        find_name(self.subfixtures.iter().map(|subfixture| &subfixture.name), name).map(FixturePart::Subfixture)
     }
 
     /// Returns `None` for the whole fixture.
@@ -127,7 +123,8 @@ impl FixtureType {
 
     /// Returns everything that contains a part, from the inside to the whole fixture.
     pub fn parents_of(&self, part: FixturePart) -> impl Iterator<Item = FixturePart> {
-        std::iter::successors(Some(part), |current| self.subfixture(*current).map(|subfixture| subfixture.parent)).skip(1)
+        let parent_of = |part: &FixturePart| self.subfixture(*part).map(|subfixture| subfixture.parent);
+        std::iter::successors(parent_of(&part), parent_of)
     }
 }
 
@@ -138,27 +135,8 @@ mod tests {
 
     /// A channel with a function for each attribute
     fn channel(path: &str, attributes: &[usize]) -> Channel {
-        let function = |attribute: &usize| Function {
-            name: attribute.to_string(),
-            logical_channel: "L".into(),
-            attribute: Some(*attribute),
-            dmx_range: 0..=255,
-            default: 0,
-            physical_from: 0.0,
-            physical_to: 1.0,
-            mode_condition: None,
-            channel_sets: vec![],
-        };
-
-        Channel {
-            name: path.into(),
-            geometry_path: path.split('/').map(String::from).collect(),
-            part: FixturePart::Whole,
-            dmx_break: 1,
-            offsets: vec![0],
-            functions: attributes.iter().map(function).collect(),
-            initial_function: Some(0),
-        }
+        let functions = attributes.iter().map(|attribute| Function::new_test(&attribute.to_string(), *attribute));
+        Channel::new_test(path, path, functions.collect())
     }
 
     /// Returns the name of the subfixture of each channel. It is empty for the fixture itself.
@@ -189,14 +167,18 @@ mod tests {
     #[test]
     fn subfixtures_start_at_the_topmost_geometry_of_a_branch() {
         let heads: [(&str, &[usize]); 5] = [
-            ("B/Yoke1", PAN), ("B/Yoke1/Head/Beam", DIMMER), ("B/Yoke1/Head", ZOOM), ("B/Yoke2", PAN), ("B/Yoke2/Head/Beam", DIMMER)
+            ("B/Yoke1", PAN), ("B/Yoke1/Head/Beam", DIMMER), ("B/Yoke1/Head", ZOOM),
+            ("B/Yoke2", PAN), ("B/Yoke2/Head/Beam", DIMMER),
         ];
         assert_eq!(assign(&heads), ["Yoke1", "Yoke1", "Yoke1", "Yoke2", "Yoke2"]);
     }
 
     #[test]
     fn shared_attributes_stay_on_the_fixture() {
-        let beams = [("B/Yoke", PAN), ("B/Yoke/Head", TILT), ("B/Yoke/Head/P1/Led", DIMMER), ("B/Yoke/Head/P2/Led", DIMMER)];
+        let beams = [
+            ("B/Yoke", PAN), ("B/Yoke/Head", TILT),
+            ("B/Yoke/Head/P1/Led", DIMMER), ("B/Yoke/Head/P2/Led", DIMMER),
+        ];
         assert_eq!(assign(&beams), ["", "", "P1", "P2"]);
     }
 

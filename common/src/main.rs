@@ -158,19 +158,19 @@ fn print_prompt(prompt: &str) {
     io::stdout().flush().unwrap();
 }
 
-/// Waits for an input of the user.
-fn read_input(prompt: &str) -> String {
+/// Waits for an input of the user. Returns `None` if the input was closed.
+fn read_input(prompt: &str) -> Option<String> {
     print_prompt(prompt);
 
     let mut input = String::new();
-    io::stdin().read_line(&mut input).unwrap();
-    input.trim().to_string()
+    let byte_count = io::stdin().read_line(&mut input).unwrap();
+    (byte_count > 0).then(|| input.trim().to_string())
 }
 
-/// Sends everything the user enters, until the user quits or the connection ends.
+/// Sends everything the user enters, until the user quits, or the input or the connection ends.
 fn send_inputs(mut stream: TcpStream) {
-    loop {
-        let message = match parse_input(&read_input("> ")) {
+    while let Some(input) = read_input("> ") {
+        let message = match parse_input(&input) {
             Input::Send(message) => message,
             Input::Ignore => continue,
             Input::Quit => break,
@@ -197,7 +197,7 @@ fn parse_input(input: &str) -> Input {
             thread::sleep(Duration::from_secs(3600));
             return Input::Quit;
         }
-        "11" => match read_input("Please enter session token: ").parse() {
+        "11" => match read_input("Please enter session token: ").unwrap_or_default().parse() {
             Ok(user_id) => TcpClientMessage::Relogin { user_id, clear_subscriptions: false },
             Err(_) => {
                 println!("\x1b[31m[System] Invalid token. Please enter a number.\x1b[0m");

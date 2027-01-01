@@ -7,12 +7,12 @@ use crate::fixture::end_programmer;
 use crate::networking::connection_engine::{sessions_mut, ClientSession, Connection, Sessions};
 use crate::networking::subscriptions::{notify_changed, resend_subscriptions};
 
-/// Starts a new session and tells the client its token.
+/// Starts a new session and tells the client its token. Clients that are already logged in keep their session.
 ///
 /// # Arguments
 ///
 /// * `password`      - Has to be empty, because there are no passwords yet.
-/// * `new_session`   - The session that is added if the password is correct.
+/// * `new_session`   - The session that is added if the login is successful.
 /// * `current_token` - The session that already uses this connection, if any.
 /// * `connection`    - The connection of the client.
 ///
@@ -26,13 +26,14 @@ pub(super) fn login(
             "[Conn {}] User '{}' tried to login, but connection is already logged in with token {}. Ignored.",
             connection.id, new_session.user_name, current_token
         );
+        connection.send(TcpServerMessage::LoginFailed { reason: "Already logged in".into() });
+        return Some(current_token);
     }
 
     if !password.is_empty() { //TODO Save password somewhere and read it here
         r_log!(
             UserError, "[Conn {}] User {} wanted to login with wrong password", connection.id, new_session.user_name
         );
-        connection.send(TcpServerMessage::LoginFailed { reason: "Wrong password".into() });
         connection.send(TcpServerMessage::LoginFailed { reason: "Wrong password".into() });
         return None;
     }

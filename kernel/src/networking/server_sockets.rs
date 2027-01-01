@@ -283,6 +283,28 @@ mod tests {
     }
 
     #[test]
+    fn rejected_logins_are_answered_once_and_keep_the_session() {
+        let mut client = connect();
+        let try_login = |client: &mut TcpStream, password: &str| {
+            send(client, &TcpClientMessage::Login {
+                password: password.into(), user_name: "test".into(), user_role: UserRole::Programmer
+            });
+            match receive(client) {
+                TcpServerMessage::LoginFailed { reason } => reason,
+                other => panic!("Expected LoginFailed, got {other:?}"),
+            }
+        };
+
+        assert_eq!(try_login(&mut client, "wrong"), "Wrong password");
+        login(&mut client);
+        assert_eq!(try_login(&mut client, ""), "Already logged in");
+        assert_eq!(try_login(&mut client, "wrong"), "Already logged in");
+
+        send(&mut client, &TcpClientMessage::ExecuteCommand { command: "help".into(), response_id: 7 });
+        assert!(matches!(receive(&mut client), CommandOutput { response_id: 7, .. }));
+    }
+
+    #[test]
     fn unsubscribed_clients_get_no_updates() {
         let mut client = connect();
         login(&mut client);

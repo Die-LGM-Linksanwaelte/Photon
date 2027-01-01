@@ -93,7 +93,7 @@ COMMANDS:
 
   adopt [<user_name>]
       Moves the values of all disconnected users to your programmer, for example after your own client has crashed.
-      With a name, only the values of users with this name.
+      With a name, only the values of the user with this name.
 
   clear [<name>] [<attribute>|<activation_group>]
       Removes all values from your programmer, or only the ones of a fixture or attribute. Everything that belongs

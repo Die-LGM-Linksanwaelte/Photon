@@ -4,6 +4,7 @@ use common::networking::messages::{SessionID, TcpServerMessage};
 use common::networking::subscription_objects::SubscribeTopic;
 use common::r_log;
 use crate::fixture::end_programmer;
+use crate::names::is_same_name;
 use crate::networking::connection_engine::{sessions_mut, ClientSession, Connection, Sessions};
 use crate::networking::subscriptions::{notify_changed, resend_subscriptions};
 
@@ -38,17 +39,29 @@ pub(super) fn login(
         return None;
     }
 
-    let token = add_session(new_session);
+    let user_name = new_session.user_name.clone();
+    let Some(token) = add_session(new_session) else {
+        r_log!(UserError, "[Conn {}] User name \"{}\" is already in use", connection.id, user_name);
+        connection.send(TcpServerMessage::LoginFailed { reason: "User name already in use".into() });
+        return None;
+    };
+
     r_log!(SuccessEvent, "[Conn {}] Logged in with Session-Token {}", connection.id, token);
     connection.send(TcpServerMessage::LoginOk { token });
     Some(token)
 }
 
-fn add_session(session: ClientSession) -> SessionID {
+/// Returns the token of the new session, or `None` if another session has the same user name. Sessions without a
+/// connection keep their names too.
+fn add_session(session: ClientSession) -> Option<SessionID> {
     let mut sessions = sessions_mut();
+    if sessions.values().any(|other| is_same_name(&other.user_name, &session.user_name)) {
+        return None;
+    }
+
     let token = unused_token(&sessions);
     sessions.insert(token, session);
-    token
+    Some(token)
 }
 
 fn unused_token(sessions: &Sessions) -> SessionID {

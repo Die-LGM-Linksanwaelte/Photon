@@ -256,9 +256,11 @@ mod tests {
         client
     }
 
+    /// Uses a new name each time, because all tests share the same sessions.
     fn login(client: &mut TcpStream) {
+        let user_name = format!("user {}", client.local_addr().unwrap());
         send(client, &TcpClientMessage::Login {
-            password: String::new(), user_name: "test".into(), user_role: UserRole::Programmer
+            password: String::new(), user_name, user_role: UserRole::Programmer
         });
         assert!(matches!(receive(client), TcpServerMessage::LoginOk { .. }));
     }
@@ -280,6 +282,29 @@ mod tests {
         send_bytes(&mut client, &[255; 8]);
         send(&mut client, &TcpClientMessage::ExecuteCommand { command: "help".into(), response_id: 7 });
         assert!(matches!(receive(&mut client), CommandOutput { response_id: 7, .. }));
+    }
+
+    #[test]
+    fn user_names_are_unique() {
+        let login_as = |client: &mut TcpStream, name: &str| {
+            send(client, &TcpClientMessage::Login {
+                password: String::new(), user_name: name.into(), user_role: UserRole::Programmer
+            });
+            match receive(client) {
+                TcpServerMessage::LoginOk { .. } => None,
+                TcpServerMessage::LoginFailed { reason } => Some(reason),
+                other => panic!("Expected an answer to the login, got {other:?}"),
+            }
+        };
+        let (mut first, mut second) = (connect(), connect());
+
+        assert_eq!(login_as(&mut first, "Unique"), None);
+        assert_eq!(login_as(&mut second, "unique"), Some("User name already in use".into()));
+
+        // The session still exists without its connection
+        drop(first);
+        assert_eq!(login_as(&mut second, "Unique"), Some("User name already in use".into()));
+        assert_eq!(login_as(&mut second, "Unique2"), None);
     }
 
     #[test]

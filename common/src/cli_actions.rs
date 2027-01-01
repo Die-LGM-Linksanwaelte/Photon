@@ -85,7 +85,7 @@ pub enum CliAction {
 
     /// Moves the values of disconnected users to the programmer of the user.
     ProgrammerAdopt {
-        /// Only adopts the values of users with this name, or of everybody if it is `None`.
+        /// Only adopts the values of the user with this name, or of everybody if it is `None`.
         user_name: Option<String>,
     },
 

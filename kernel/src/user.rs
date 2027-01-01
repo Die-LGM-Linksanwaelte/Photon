@@ -37,8 +37,7 @@ impl User {
         self.session(sessions).is_some_and(|session| session.user_role == UserRole::BlindProgrammer)
     }
 
-    /// Whether the user has logged in with this name, regardless of upper and lower case. Names don't have to be
-    /// unique.
+    /// Whether the user has logged in with this name, regardless of upper and lower case.
     pub fn has_name(self, name: &str, sessions: &Sessions) -> bool {
         self.session(sessions).is_some_and(|session| is_same_name(&session.user_name, name))
     }

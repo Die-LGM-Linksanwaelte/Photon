@@ -49,16 +49,6 @@ pub enum UpdateMode {
     Continuous,
 }
 
-/// Implements the `Display` trait for the [`UpdateMode`] enum, providing a human-readable string representation.
-impl fmt::Display for UpdateMode {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        match self {
-            UpdateMode::OnChange => f.write_str("OnChange"),
-            UpdateMode::Continuous => f.write_str("Continuous"),
-        }
-    }
-}
-
 /// Represents the state of a single DMX channel tailored specifically for clear visual representation
 /// in the client's GUI DMX overview.
 #[derive(Serialize, Deserialize, Debug, Clone)]

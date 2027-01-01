@@ -2,8 +2,13 @@ use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::thread;
 use std::env;
+use common::cli_actions::format_addresses;
+use common::feature_catalog::FeatureCatalog;
+use common::fixture::{FixtureSummary, FixtureTypeId};
+use common::networking::fetch_objects::{FetchPayload, FetchTopic};
 use common::networking::messages::{TcpClientMessage, TcpServerMessage, UserRole, HandshakeRequest, HandshakeResponse};
 use common::networking::subscription_objects::{SubscribeTopic, UpdateMode, TopicPayload, DMXConfigurationForClient};
+use common::programmer_state::ProgrammerState;
 
 /// Main entry point of the common application.
 /// Used as a simple TUI-Client for testing features not yet implemented in the GUI.
@@ -174,10 +179,15 @@ fn main() {
                                             }
                                         }
                                         TopicPayload::Gdtfs(gdtfs) => println!("[Server] Stored GDTFs: {:#?}", gdtfs),
-                                        TopicPayload::Fixtures(fixtures) => println!("[Server] Fixtures: {:#?}", fixtures),
-                                        TopicPayload::Programmer(state) => println!("[Server] Programmer: {:#?}", state),
+                                        TopicPayload::Fixtures(fixtures) => print_fixtures(&fixtures),
+                                        TopicPayload::Programmer(state) => print_programmer(&state),
                                     }
                                 }
+                                TcpServerMessage::FetchResult { result, .. } => match result {
+                                    Ok(FetchPayload::FeatureCatalog(catalog)) => print_catalog(&catalog),
+                                    Ok(other) => println!("[Server] Fetched: {:#?}", other),
+                                    Err(e) => println!("\x1b[31m[Server] Fetch failed: {}\x1b[0m", e),
+                                },
                                 other_msg => {
                                     println!("[Server] Displaying this server message is not yet implemented.\
                                      Trying anyway: {:?}", other_msg);
@@ -264,7 +274,8 @@ fn main() {
 
             "0" => break, // Ends the loop and thus the program
 
-            command => TcpClientMessage::ExecuteCommand {command: command.into(), response_id: 0},
+            command => parse_client_command(command)
+                .unwrap_or_else(|| TcpClientMessage::ExecuteCommand {command: command.into(), response_id: 0}),
         };
 
         // Send message, thread NO LONGER blocks waiting for an answer here!
@@ -284,6 +295,71 @@ fn main() {
         if write_stream.write_all(&bytes).is_err() {
             println!("[System] Could not send. Connection dead?");
             break;
+        }
+    }
+}
+
+/// Parses the commands that only exist in this client. Returns `None` for everything that the kernel should execute.
+///
+/// * `login <name>`
+/// * `sub programmer` and `sub fixtures`
+/// * `catalog <type_id>`, the IDs are part of `sub fixtures`
+fn parse_client_command(command: &str) -> Option<TcpClientMessage> {
+    let subscribe = |topic| TcpClientMessage::Subscribe { topic, update_mode: UpdateMode::OnChange };
+
+    match command.split_once(' ')? {
+        ("login", name) => Some(TcpClientMessage::Login {
+            password: "".into(),
+            user_name: name.trim().into(),
+            user_role: UserRole::Programmer,
+        }),
+        ("sub", "programmer") => Some(subscribe(SubscribeTopic::Programmer)),
+        ("sub", "fixtures") => Some(subscribe(SubscribeTopic::Fixtures)),
+        ("catalog", id) => Some(TcpClientMessage::Fetch {
+            topic: FetchTopic::FeatureCatalog { type_id: FixtureTypeId(id.trim().parse().ok()?) },
+            response_id: 0,
+        }),
+        _ => None,
+    }
+}
+
+fn print_fixtures(fixtures: &[FixtureSummary]) {
+    println!("\n\x1b[33m[Server] {} fixtures\x1b[0m", fixtures.len());
+    for fixture in fixtures {
+        println!(
+            "  {}: {}, type ID {}, addresses [{}], attached to {}", fixture.name, fixture.fixture_type, fixture.type_id.0,
+            format_addresses(&fixture.addresses), fixture.parent.as_deref().unwrap_or("nothing")
+        );
+    }
+}
+
+fn print_programmer(state: &ProgrammerState) {
+    println!("\n\x1b[33m[Server] Programmer: {:?}\x1b[0m", state.mode);
+    println!("  Own values:");
+    for value in &state.own_values {
+        println!("    {} {}: {}, {:?}", value.fixture, value.channel.name, value.value.value, value.state);
+    }
+    println!("  Live values of others:");
+    for value in &state.live_values_of_others {
+        let lock = if value.is_locked { "locked" } else { "not locked" };
+        println!("    {} {}: {} by {}, {}", value.fixture, value.channel.name, value.value.value, value.user, lock);
+    }
+}
+
+fn print_catalog(catalog: &FeatureCatalog) {
+    println!("\n\x1b[33m[Server] {} {} ({})\x1b[0m", catalog.manufacturer, catalog.name, catalog.mode);
+    let subfixtures: Vec<&str> = catalog.subfixtures.iter().map(|subfixture| subfixture.name.as_str()).collect();
+    println!("  Subfixtures: {}", subfixtures.join(", "));
+
+    for group in &catalog.feature_groups {
+        println!("  {}:", group.name);
+        for attribute in &group.attributes {
+            println!("    {} ({:?}), channel {}", attribute.name, attribute.unit, attribute.channel.name);
+            for function in &attribute.functions {
+                let range = function.physical_range.map_or("percent".into(), |range| format!("{} to {}", range.from, range.to));
+                let sets: Vec<&str> = function.channel_sets.iter().map(|set| set.name.as_str()).collect();
+                println!("      {}: {} [{}]", function.key.name, range, sets.join(", "));
+            }
         }
     }
 }

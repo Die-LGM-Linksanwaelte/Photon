@@ -51,6 +51,9 @@ COMMANDS:
         set spot1 Gobo1 "Gobo 3"
         set spot1 Gobo1SelectShake "Gobo 3" 80%
 
+      Needed modes are set too, for example the one for a gobo rotation. Your values that don't exist in the new mode are
+      removed. Attributes that belong together also get into your programmer with their current value, for example Tilt
+      together with Pan.
       If another connected user has the channel, your value is suppressed: It is saved, but has no effect.
 
   take <name> [<attribute>|<activation_group>]

@@ -3,6 +3,7 @@ use common::attribute_value::{AttributeValue, FunctionValue, ValueInput};
 use common::feature_catalog::{ChannelKey, FunctionKey};
 use common::fixture::FixtureError;
 use common::physical_unit::PhysicalUnit;
+use crate::fixture::dmx_values::ValueResolver;
 use crate::fixture::fixture_type::{Channel, FixtureType, Function};
 
 /// GDTFs that don't define a physical range get this one
@@ -31,8 +32,9 @@ impl FixtureType {
         }
 
         let index = self.find_attribute(attribute)?;
+        let mut resolver = ValueResolver::new(self, set_values);
         let values: Vec<_> = self.channels.iter()
-            .filter_map(|channel| self.select_value(channel, index, input, set_values))
+            .filter_map(|channel| self.select_value(channel, index, input, &mut resolver))
             .collect();
 
         match input {
@@ -58,19 +60,22 @@ impl FixtureType {
             })
     }
 
+    /// Prefers the current function, and then the ones that don't need another mode.
+    ///
     /// Returns `None` if the channel doesn't have the attribute, or not the channel set.
     fn select_value(
-        &self, channel: &Channel, attribute: usize, input: &ValueInput, set_values: &HashMap<ChannelKey, FunctionValue>
+        &self, channel: &Channel, attribute: usize, input: &ValueInput, resolver: &mut ValueResolver
     ) -> Option<(ChannelKey, FunctionValue)> {
-        let key = ChannelKey::from(channel);
-        let current = set_values.get(&key)
-            .and_then(|value| channel.find_function(&value.function.logical_channel, &value.function.name));
+        let current = resolver.set_function(channel);
+        let mut candidates: Vec<(usize, &Function, AttributeValue)> = channel.functions.iter().enumerate()
+            .filter(|(_, function)| function.attribute == Some(attribute))
+            .filter_map(|(index, function)| Some((index, function, self.interpret(function, input)?)))
+            .collect();
+        // Functions with the same priority stay in the order of the GDTF
+        candidates.sort_by_cached_key(|(index, function, _)| (Some(*index) != current, !resolver.is_available(function)));
 
-        current.into_iter().chain(0..channel.functions.len())
-            .map(|index| &channel.functions[index])
-            .filter(|function| function.attribute == Some(attribute))
-            .find_map(|function| Some((FunctionKey::from(function), self.interpret(function, input)?)))
-            .map(|(function, value)| (key, FunctionValue { function, value }))
+        let (_, function, value) = candidates.into_iter().next()?;
+        Some((ChannelKey::from(channel), FunctionValue { function: FunctionKey::from(function), value }))
     }
 
     /// Returns `None` if the function doesn't have the channel set.
@@ -88,7 +93,7 @@ impl FixtureType {
     }
 
     /// Whether a number without `%` can be in the unit of the attribute
-    fn has_physical_values(&self, function: &Function) -> bool {
+    pub fn has_physical_values(&self, function: &Function) -> bool {
         let unit = function.attribute.map_or(PhysicalUnit::None, |attribute| self.attributes[attribute].unit);
         let range = (function.physical_from, function.physical_to);
 
@@ -125,7 +130,7 @@ fn is_same(left: &str, right: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixture::fixture_type::{Attribute, ChannelSet};
+    use crate::fixture::fixture_type::{Attribute, ChannelSet, ModeCondition};
     use AttributeValue::{Percent, Physical};
 
     fn attribute(name: &str, pretty_name: &str, unit: PhysicalUnit) -> Attribute {
@@ -248,6 +253,17 @@ mod tests {
             select_new("Gobo1", set("Sun")).unwrap_err().to_string(),
             "There is no value named \"Sun\". Available: Open, Star, Moon"
         );
+    }
+
+    #[test]
+    fn functions_that_fit_to_the_mode_are_preferred() {
+        let mut head = head();
+        // Only available while Pan is in its upper half, which isn't the default
+        head.channels[1].functions[0].mode_condition = Some(ModeCondition { channel: 0, function: None, dmx_range: 128..=255 });
+        let function = |input| head.select_values("Gobo1", &input, &HashMap::new()).unwrap().remove(0).1.function.name;
+
+        assert_eq!(function(ValueInput::Percent(50.0)), "Shake");
+        assert_eq!(function(set("Open")), "Select");
     }
 
     #[test]

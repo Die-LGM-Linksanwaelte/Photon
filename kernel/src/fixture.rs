@@ -8,6 +8,7 @@
 //! - [`patch`]: All fixtures with their addresses.
 //! - [`programmer`]: The values of each user, and who is allowed to change which channel.
 //! - [`value_selection`]: Finds the channels and functions for a value the user entered.
+//! - [`linked_values`]: Adds the modes and activation groups that belong to these values.
 //! - [`dmx_values`] and [`dmx_plan`]: Convert the values to DMX for the interface.
 mod channel_scope;
 mod custom_type;
@@ -18,6 +19,7 @@ mod feature_catalog;
 mod fixture_command;
 mod fixture_engine;
 pub(crate) mod fixture_type;
+mod linked_values;
 mod patch;
 mod programmer;
 mod value_selection;

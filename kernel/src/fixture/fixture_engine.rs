@@ -5,6 +5,7 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::thread;
 use common::attribute_value::ValueInput;
 use common::dmx_plan::{DmxPlan, OutputUpdate};
+use common::feature_catalog::ChannelKey;
 use common::fixture::{ChannelInUniverse, FixtureError, FixtureTypeSource};
 use common::logging::LogLevel::Info;
 use common::r_debug_log;
@@ -12,8 +13,8 @@ use crate::fixture::fixture_command::{
     FixtureCommand, FixtureSummary, ProgrammerEntry, RequestedType, TakenNotice, ValueState
 };
 use crate::fixture::fixture_type::FixtureType;
-use crate::fixture::patch::{Fixture, Patch};
-use crate::fixture::programmer::{FixtureValues, Programmers};
+use crate::fixture::patch::{Fixture, FixtureId, Patch};
+use crate::fixture::programmer::{ChannelValues, FixtureValues, Programmers};
 use crate::gdtf::load_fixture_type;
 use crate::networking::{notify_taken, on_dmx_config_update, sessions, Sessions};
 use crate::user::User;
@@ -64,6 +65,9 @@ impl FixtureEngine {
     fn run(mut self, commands: Receiver<FixtureCommand>, interface: Sender<OutputUpdate>) {
         while let Ok(command) = commands.recv() {
             let change = self.handle(command, &sessions());
+            if change != Change::Nothing {
+                self.suppress_unavailable_values();
+            }
 
             for notice in self.notices.drain(..) {
                 notify_taken(notice);
@@ -189,11 +193,47 @@ impl FixtureEngine {
         &mut self, owner: User, fixture: &str, attribute: &str, value: &ValueInput, sessions: &Sessions
     ) -> Result<ValueState, FixtureError> {
         let (id, fixture) = self.patch.find(fixture)?;
-        let current = self.programmers.get(owner).map(|programmer| programmer.values_of(id)).unwrap_or_default();
-        let values = fixture.fixture_type.select_values(attribute, value, &current)?;
+        let mut current = self.programmers.live_values_of(id);
+        current.extend(self.own_values(owner, id));
+        let values = fixture.fixture_type.select_linked_values(attribute, value, &current)?;
+        let channels: Vec<ChannelKey> = values.iter().map(|(channel, _)| channel.clone()).collect();
 
         let suppressed_by = self.programmers.set(owner, id, values, sessions);
+        self.remove_unavailable_values(owner, id, &channels);
         Ok(if self.programmers.is_blind(owner, sessions) { ValueState::Blind } else { suppressed_by.into() })
+    }
+
+    fn own_values(&self, owner: User, fixture: FixtureId) -> ChannelValues {
+        self.programmers.get(owner).map(|programmer| programmer.values_of(fixture)).unwrap_or_default()
+    }
+
+    /// Removes the values of a user that don't fit to the modes in their programmer anymore.
+    ///
+    /// # Arguments
+    ///
+    /// * `owner`   - Whose values should be checked
+    /// * `id`      - The fixture that was changed
+    /// * `changed` - Channels that the user has just set, so they have to keep their value
+    fn remove_unavailable_values(&mut self, owner: User, id: FixtureId, changed: &[ChannelKey]) {
+        let Some(fixture) = self.patch.get(id) else { return };
+        let mut unavailable = fixture.fixture_type.unavailable_channels(&self.own_values(owner, id));
+        unavailable.retain(|channel| !changed.contains(channel));
+
+        self.programmers.clear_channels(owner, id, &unavailable);
+    }
+
+    /// Suppresses live values that don't fit to the modes on stage, because somebody else has changed the mode. Values of a
+    /// single user always fit to each other, so nothing has to be done as long as nobody shares a fixture.
+    fn suppress_unavailable_values(&mut self) {
+        for id in self.programmers.shared_fixtures() {
+            let Some(fixture) = self.patch.get(id) else { continue };
+
+            for channel in fixture.fixture_type.unavailable_channels(&self.programmers.live_values_of(id)) {
+                if let Some(owner) = self.programmers.live_owner(id, &channel) {
+                    self.programmers.suppress(owner, id, &channel);
+                }
+            }
+        }
     }
 
     fn take_values(
@@ -203,10 +243,12 @@ impl FixtureEngine {
         let scope = fixture.fixture_type.channel_scope(name)?;
         self.check_not_blind(owner, sessions)?;
 
-        let lost_by = self.programmers.take(owner, id, &scope.channels).ok_or(FixtureError::NothingToTake)?;
+        let channels = [scope.channels, scope.mode_masters].concat();
+        let lost_by = self.programmers.take(owner, id, &channels).ok_or(FixtureError::NothingToTake)?;
         self.notices.extend(lost_by.into_iter().map(|to| TakenNotice {
             to, by: owner, fixture: fixture.name.clone(), name: scope.name.clone()
         }));
+        self.remove_unavailable_values(owner, id, &[]);
         Ok(())
     }
 
@@ -221,7 +263,14 @@ impl FixtureEngine {
         let (id, fixture) = self.patch.find(fixture)?;
         let scope = fixture.fixture_type.channel_scope(name)?;
 
-        self.programmers.clear_channels(owner, id, &scope.channels);
+        // Other values can still need the modes
+        let mut remaining = self.own_values(owner, id);
+        remaining.retain(|channel, _| !scope.channels.contains(channel) && !scope.mode_masters.contains(channel));
+        let required = fixture.fixture_type.required_mode_masters(&remaining);
+        let unused = scope.mode_masters.into_iter().filter(|master| !required.contains(master));
+
+        self.programmers.clear_channels(owner, id, &scope.channels.into_iter().chain(unused).collect::<Vec<_>>());
+        self.remove_unavailable_values(owner, id, &[]);
         Ok(())
     }
 
@@ -473,6 +522,8 @@ mod tests {
     use super::*;
     use common::fixture::ChannelDefinition;
     use common::networking::messages::UserRole;
+    use common::physical_unit::PhysicalUnit;
+    use crate::fixture::fixture_type::{Attribute, Channel, Function, ModeCondition};
     use crate::networking::ClientSession;
     use ValueInput::Percent;
 
@@ -623,5 +674,108 @@ mod tests {
         engine.clear_values(ANNA, "A", None).unwrap();
         assert!(layers(&engine.output_update()).is_empty());
         assert!(matches!(engine.clear_values(ANNA, "A", Some("Zoom")), Err(FixtureError::UnknownAttribute { .. })));
+    }
+
+    /// A fixture G with a gobo position that is an index or a rotation, and a prism that needs the rotation mode too
+    fn engine_with_modes() -> FixtureEngine {
+        let function = |name: &str, attribute, dmx_range, master: Option<usize>| Function {
+            name: name.into(),
+            logical_channel: "L".into(),
+            attribute: Some(attribute),
+            dmx_range,
+            default: 0,
+            physical_from: 0.0,
+            physical_to: 1.0,
+            mode_condition: master.map(|function| ModeCondition {
+                channel: 2, function: Some(function), dmx_range: if function == 0 { 0..=127 } else { 128..=255 }
+            }),
+            channel_sets: vec![],
+        };
+        let channel = |name: &str, offset, functions| Channel {
+            name: name.into(),
+            geometry_path: vec!["Base".into()],
+            dmx_break: 1,
+            offsets: vec![offset],
+            functions,
+            initial_function: Some(0),
+        };
+        let attribute = |name: &str| Attribute {
+            name: name.into(),
+            pretty_name: name.into(),
+            feature_group: None,
+            activation_group: None,
+            unit: PhysicalUnit::None,
+        };
+        let fixture_type = FixtureType {
+            name: "Spot".into(),
+            manufacturer: "M".into(),
+            mode: "Mode".into(),
+            attributes: ["Index", "Rotate", "Prism", "Mode"].map(attribute).into(),
+            channels: vec![
+                channel("Gobo", 0, vec![function("Index", 0, 0..=255, Some(0)), function("Rotate", 1, 0..=255, Some(1))]),
+                channel("Prism", 1, vec![function("Prism", 2, 0..=255, Some(1))]),
+                channel("Mode", 2, vec![function("IndexMode", 3, 0..=127, None), function("RotateMode", 3, 128..=255, None)]),
+            ],
+            relations: vec![],
+        };
+
+        let mut engine = FixtureEngine::default();
+        engine.add_fixture("G".into(), RequestedType::Loaded(Box::new(fixture_type)), &[(0, 0)]).unwrap();
+        engine
+    }
+
+    /// Sets a value and returns all live values by channel index
+    fn set_and_merge(engine: &mut FixtureEngine, user: User, attribute: &str, percent: f64) -> Vec<(usize, u32)> {
+        engine.set_value(user, "G", attribute, &Percent(percent), &both()).unwrap();
+        merge(engine)
+    }
+
+    fn merge(engine: &mut FixtureEngine) -> Vec<(usize, u32)> {
+        engine.suppress_unavailable_values();
+        let mut values = layers(&engine.output_update()).concat();
+        values.sort();
+        values
+    }
+
+    #[test]
+    fn modes_are_set_and_replace_values_that_need_another_mode() {
+        let mut engine = engine_with_modes();
+        assert_eq!(set_and_merge(&mut engine, ANNA, "Rotate", 100.0), [(0, 255), (2, 191)]);
+        assert_eq!(set_and_merge(&mut engine, ANNA, "Prism", 100.0), [(0, 255), (1, 255), (2, 191)]);
+        // The prism doesn't exist in this mode
+        assert_eq!(set_and_merge(&mut engine, ANNA, "Index", 0.0), [(0, 0), (2, 63)]);
+
+        set_and_merge(&mut engine, ANNA, "Rotate", 100.0);
+        // The mode keeps its function, so the rotation still fits
+        assert_eq!(set_and_merge(&mut engine, ANNA, "Mode", 0.0), [(0, 255), (2, 128)]);
+    }
+
+    #[test]
+    fn modes_stay_as_long_as_they_are_needed() {
+        let mut engine = engine_with_modes();
+        set_and_merge(&mut engine, ANNA, "Rotate", 100.0);
+        set_and_merge(&mut engine, ANNA, "Prism", 100.0);
+
+        engine.clear_values(ANNA, "G", Some("Prism")).unwrap();
+        assert_eq!(merge(&mut engine), [(0, 255), (2, 191)]);
+        engine.clear_values(ANNA, "G", Some("Rotate")).unwrap();
+        assert_eq!(merge(&mut engine), []);
+
+        set_and_merge(&mut engine, ANNA, "Rotate", 100.0);
+        engine.clear_values(ANNA, "G", Some("Mode")).unwrap();
+        assert_eq!(merge(&mut engine), []);
+    }
+
+    #[test]
+    fn taken_modes_suppress_values_that_need_another_mode() {
+        let mut engine = engine_with_modes();
+        set_and_merge(&mut engine, ANNA, "Rotate", 100.0);
+        set_and_merge(&mut engine, ANNA, "Prism", 100.0);
+        // Nothing of it works without the mode
+        assert_eq!(set_and_merge(&mut engine, BEN, "Index", 100.0), [(0, 255), (1, 255), (2, 191)]);
+
+        engine.take_values(BEN, "G", Some("Index"), &both()).unwrap();
+        assert_eq!(merge(&mut engine), [(0, 255), (2, 63)]);
+        assert_eq!(engine.list_programmer(ANNA).len(), 3);
     }
 }

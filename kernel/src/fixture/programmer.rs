@@ -78,7 +78,25 @@ impl Programmers {
         owner.is_always_blind(sessions) || self.get(owner).is_some_and(|programmer| programmer.is_blind)
     }
 
-    /// Sets values of a fixture. They are suppressed if another connected user has the channel live.
+    /// The live values of a fixture, no matter who has set them
+    pub fn live_values_of(&self, fixture: FixtureId) -> ChannelValues {
+        self.live_values().filter_map(|values| values.get(&fixture)).flatten()
+            .map(|(channel, value)| (channel.clone(), value.clone()))
+            .collect()
+    }
+
+    /// All fixtures with live values of multiple users
+    pub fn shared_fixtures(&self) -> Vec<FixtureId> {
+        let mut users: HashMap<FixtureId, usize> = HashMap::new();
+        for (fixture, _) in self.live_values().flatten().filter(|(_, values)| !values.is_empty()) {
+            *users.entry(*fixture).or_default() += 1;
+        }
+
+        users.into_iter().filter(|(_, count)| *count > 1).map(|(fixture, _)| fixture).collect()
+    }
+
+    /// Sets values of a fixture that belong together. All of them are suppressed if another connected user has one of the
+    /// channels live, because a part of them would be useless, for example a rotation without its mode.
     ///
     /// Returns the users who suppress values.
     pub fn set(
@@ -87,17 +105,23 @@ impl Programmers {
         let is_blind = self.is_blind(owner, sessions);
         // The role can also force it
         self.change(owner).is_blind = is_blind;
-        let mut suppressed_by = Vec::new();
-
-        for (channel, value) in values {
-            if is_blind {
-                self.change(owner).insert_active(fixture, channel, value);
-            } else if let Some(other) = self.set_live_if_free(owner, fixture, channel, value, sessions) {
-                suppressed_by.push(other);
-            }
+        if is_blind {
+            self.change(owner).active.entry(fixture).or_default().extend(values);
+            return Vec::new();
         }
 
-        without_duplicates(suppressed_by)
+        let locked_by = self.users_with_lock(owner, fixture, &values, sessions);
+        for (channel, value) in values {
+            if !locked_by.is_empty() {
+                self.change(owner).insert_suppressed(fixture, channel, value);
+                continue;
+            }
+            if let Some(disconnected) = self.live_owner(fixture, &channel).filter(|other| *other != owner) {
+                self.suppress(disconnected, fixture, &channel);
+            }
+            self.change(owner).insert_active(fixture, channel, value);
+        }
+        locked_by
     }
 
     /// Removes all values of a programmer. It stays blind if it was blind before.
@@ -170,7 +194,8 @@ impl Programmers {
         let values = std::mem::take(&mut programmer.active);
 
         let suppressed_by = values.into_iter()
-            .flat_map(|(fixture, values)| self.set(owner, fixture, values.into_iter().collect(), sessions))
+            .flat_map(|(fixture, values)| values.into_iter().map(move |value| (fixture, value)))
+            .flat_map(|(fixture, value)| self.set(owner, fixture, vec![value], sessions))
             .collect();
         without_duplicates(suppressed_by)
     }
@@ -242,25 +267,19 @@ impl Programmers {
             .map(|(owner, _)| *owner)
     }
 
-    /// Returns the user who has the channel if it isn't free. The value is suppressed then.
-    fn set_live_if_free(
-        &mut self, owner: User, fixture: FixtureId, channel: ChannelKey, value: FunctionValue, sessions: &Sessions
-    ) -> Option<User> {
-        let other = self.live_owner(fixture, &channel).filter(|other| *other != owner);
-
-        if let Some(other) = other.filter(|other| other.is_connected(sessions)) {
-            self.change(owner).insert_suppressed(fixture, channel, value);
-            return Some(other);
-        }
-        if let Some(other) = other {
-            self.suppress(other, fixture, &channel);
-        }
-        self.change(owner).insert_active(fixture, channel, value);
-        None
+    /// The other connected users who have at least one of the channels live
+    fn users_with_lock(
+        &self, owner: User, fixture: FixtureId, values: &[(ChannelKey, FunctionValue)], sessions: &Sessions
+    ) -> Vec<User> {
+        let users = values.iter()
+            .filter_map(|(channel, _)| self.live_owner(fixture, channel))
+            .filter(|other| *other != owner && other.is_connected(sessions))
+            .collect();
+        without_duplicates(users)
     }
 
     /// Returns the value of the channel if it was live.
-    fn suppress(&mut self, owner: User, fixture: FixtureId, channel: &ChannelKey) -> Option<FunctionValue> {
+    pub fn suppress(&mut self, owner: User, fixture: FixtureId, channel: &ChannelKey) -> Option<FunctionValue> {
         let programmer = self.change(owner);
         let value = remove_value(&mut programmer.active, fixture, channel)?;
         programmer.insert_suppressed(fixture, channel.clone(), value.clone());
@@ -363,6 +382,18 @@ mod tests {
 
         assert_eq!(values(&programmers, ANNA), "Pan 1%");
         assert_eq!(values(&programmers, BEN), "Pan 2% suppressed, Tilt 3%");
+    }
+
+    #[test]
+    fn values_that_belong_together_are_suppressed_together() {
+        let mut programmers = Programmers::default();
+        let function = FunctionKey { logical_channel: "L".into(), name: "F".into() };
+        let value = FunctionValue { function, value: AttributeValue::Percent(5.0) };
+        set(&mut programmers, ANNA, "Mode", 1.0, &both());
+
+        let linked = vec![(key("Rotation"), value.clone()), (key("Mode"), value)];
+        assert_eq!(programmers.set(BEN, FIXTURE, linked, &both()), [ANNA]);
+        assert_eq!(values(&programmers, BEN), "Mode 5% suppressed, Rotation 5% suppressed");
     }
 
     #[test]

@@ -22,13 +22,14 @@ pub struct ResolvedChannel {
 }
 
 impl ResolvedChannel {
-    fn current(&self) -> ResolvedValue {
+    /// The value the channel has at the moment
+    pub fn current(&self) -> ResolvedValue {
         self.set.unwrap_or(self.default)
     }
 }
 
 impl FixtureType {
-    #[allow(dead_code)] //TODO Remove as soon as modes are set automatically
+    #[allow(dead_code)] //TODO Remove as soon as clients can see the current values
     /// Calculates the DMX values of all channels, in the same order and in the resolution of each channel. Relations are
     /// not included.
     ///
@@ -44,12 +45,12 @@ impl FixtureType {
 
     /// Like [`FixtureType::dmx_values`], but with the functions, and with the defaults of channels that are set.
     pub fn resolve_values(&self, set_values: &HashMap<ChannelKey, FunctionValue>) -> Vec<ResolvedChannel> {
-        let mut resolver = ValueResolver { fixture_type: self, set_values, channels: vec![None; self.channels.len()] };
+        let mut resolver = ValueResolver::new(self, set_values);
 
         (0..self.channels.len()).map(|channel| resolver.resolve(channel)).collect()
     }
 
-    #[allow(dead_code)] //TODO Remove as soon as modes are set automatically
+    #[allow(dead_code)] //TODO Remove as soon as clients can see the current values
     /// Returns the index of the function that is active on a channel. `None` if the channel is in a gap between functions.
     ///
     /// # Arguments
@@ -71,15 +72,22 @@ impl FixtureType {
 }
 
 /// Calculates the values in the necessary order, because the default of a channel can depend on its mode master.
-struct ValueResolver<'a> {
+pub struct ValueResolver<'a> {
     fixture_type: &'a FixtureType,
     set_values: &'a HashMap<ChannelKey, FunctionValue>,
     /// `None` if the channel isn't calculated yet
     channels: Vec<Option<ResolvedChannel>>,
 }
 
-impl ValueResolver<'_> {
-    fn resolve(&mut self, index: usize) -> ResolvedChannel {
+impl<'a> ValueResolver<'a> {
+    pub fn new(fixture_type: &'a FixtureType, set_values: &'a HashMap<ChannelKey, FunctionValue>) -> Self {
+        Self { fixture_type, set_values, channels: vec![None; fixture_type.channels.len()] }
+    }
+
+    /// # Arguments
+    ///
+    /// * `index` - The index of the channel
+    pub fn resolve(&mut self, index: usize) -> ResolvedChannel {
         if let Some(resolved) = self.channels[index] {
             return resolved;
         }
@@ -94,6 +102,12 @@ impl ValueResolver<'_> {
         resolved
     }
 
+    /// The function of the value that was chosen by the user
+    pub fn set_function(&self, channel: &Channel) -> Option<usize> {
+        let function = &self.set_values.get(&ChannelKey::from(channel))?.function;
+        channel.find_function(&function.logical_channel, &function.name)
+    }
+
     /// The default of the initial function, or of the first other one if that isn't available in the current mode.
     fn default_value(&mut self, channel: &Channel) -> ResolvedValue {
         channel.initial_function.into_iter()
@@ -103,7 +117,7 @@ impl ValueResolver<'_> {
     }
 
     /// Whether the mode masters allow the function, regardless of the value of its own channel
-    fn is_available(&mut self, function: &Function) -> bool {
+    pub fn is_available(&mut self, function: &Function) -> bool {
         let Some(condition) = &function.mode_condition else { return true };
 
         let master = &self.fixture_type.channels[condition.channel];
@@ -168,7 +182,7 @@ fn dmx_at(range: &RangeInclusive<u32>, position: f64) -> Option<u32> {
 }
 
 /// Channel sets and modes use the middle of their range, like in grandMA3.
-fn middle_of(range: &RangeInclusive<u32>) -> u32 {
+pub fn middle_of(range: &RangeInclusive<u32>) -> u32 {
     range.start() + (range.end() - range.start()) / 2
 }
 

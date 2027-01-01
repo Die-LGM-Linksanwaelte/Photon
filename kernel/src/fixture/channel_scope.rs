@@ -1,6 +1,7 @@
 use common::feature_catalog::ChannelKey;
 use common::fixture::FixtureError;
-use crate::fixture::fixture_type::FixtureType;
+use crate::fixture::fixture_type::{FixtureType, Function};
+use crate::fixture::programmer::ChannelValues;
 
 /// Channels of a fixture that belong together
 #[derive(Debug, PartialEq)]
@@ -8,6 +9,8 @@ pub struct ChannelScope {
     /// The name of the activation group or attribute. `None` for the whole fixture.
     pub name: Option<String>,
     pub channels: Vec<ChannelKey>,
+    /// Mode masters that are needed by these channels, but aren't part of them
+    pub mode_masters: Vec<ChannelKey>,
 }
 
 impl FixtureType {
@@ -22,20 +25,35 @@ impl FixtureType {
     /// * [`UnknownAttribute`](FixtureError::UnknownAttribute) – if there is neither an attribute nor a group with this name
     pub fn channel_scope(&self, name: Option<&str>) -> Result<ChannelScope, FixtureError> {
         let Some(name) = name else {
-            return Ok(ChannelScope { name: None, channels: self.channels.iter().map(ChannelKey::from).collect() });
+            return Ok(ChannelScope {
+                name: None, channels: self.channels.iter().map(ChannelKey::from).collect(), mode_masters: Vec::new()
+            });
         };
 
         let (name, attributes) = self.related_attributes(name)?;
-        let mut channels: Vec<usize> = (0..self.channels.len())
-            .filter(|channel| self.channels[*channel].functions.iter()
-                .any(|function| function.attribute.is_some_and(|attribute| attributes.contains(&attribute))))
+        let has_attribute = |function: &&Function| function.attribute.is_some_and(|index| attributes.contains(&index));
+        let channels: Vec<usize> = (0..self.channels.len())
+            .filter(|channel| self.channels[*channel].functions.iter().any(|function| has_attribute(&function)))
             .collect();
-        self.add_mode_masters(&mut channels, &attributes);
+        let functions = channels.iter().flat_map(|channel| &self.channels[*channel].functions).filter(has_attribute);
+        let mode_masters: Vec<usize> = self.mode_masters(functions).into_iter()
+            .filter(|master| !channels.contains(master))
+            .collect();
 
-        Ok(ChannelScope {
-            name: Some(name),
-            channels: channels.into_iter().map(|channel| ChannelKey::from(&self.channels[channel])).collect(),
-        })
+        Ok(ChannelScope { name: Some(name), channels: self.keys_of(&channels), mode_masters: self.keys_of(&mode_masters) })
+    }
+
+    /// Returns the mode masters that are needed by the functions of the values.
+    pub fn required_mode_masters(&self, values: &ChannelValues) -> Vec<ChannelKey> {
+        let functions = self.channels.iter().filter_map(|channel| {
+            channel.set_value(values)?.function.map(|function| &channel.functions[function])
+        });
+
+        self.keys_of(&self.mode_masters(functions))
+    }
+
+    fn keys_of(&self, channels: &[usize]) -> Vec<ChannelKey> {
+        channels.iter().map(|channel| ChannelKey::from(&self.channels[*channel])).collect()
     }
 
     /// Returns the name of the group and the indices of its attributes, or only the attribute if it has no group.
@@ -59,15 +77,14 @@ impl FixtureType {
         }
     }
 
-    /// Adds the mode masters of all functions with one of the attributes, and the masters of these masters.
-    fn add_mode_masters(&self, channels: &mut Vec<usize>, attributes: &[usize]) {
-        let mut remaining: Vec<(usize, Option<usize>)> = channels.iter()
-            .flat_map(|channel| self.channels[*channel].functions.iter())
-            .filter(|function| function.attribute.is_some_and(|attribute| attributes.contains(&attribute)))
-            .filter_map(|function| function.mode_condition.as_ref())
-            .map(|condition| (condition.channel, condition.function))
-            .collect();
+    /// Returns the mode masters of the functions, and the masters of these masters.
+    fn mode_masters<'a>(&'a self, functions: impl Iterator<Item = &'a Function>) -> Vec<usize> {
+        let master_of = |function: &Function| {
+            function.mode_condition.as_ref().map(|condition| (condition.channel, condition.function))
+        };
+        let mut remaining: Vec<(usize, Option<usize>)> = functions.filter_map(master_of).collect();
         let mut visited = Vec::new();
+        let mut channels = Vec::new();
 
         while let Some(master) = remaining.pop() {
             if visited.contains(&master) {
@@ -79,16 +96,16 @@ impl FixtureType {
             if !channels.contains(&channel) {
                 channels.push(channel);
             }
-            let condition = function.and_then(|function| self.channels[channel].functions[function].mode_condition.as_ref());
-            remaining.extend(condition.map(|condition| (condition.channel, condition.function)));
+            remaining.extend(function.and_then(|function| master_of(&self.channels[channel].functions[function])));
         }
+        channels
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixture::fixture_type::{Attribute, Channel, Function, ModeCondition};
+    use crate::fixture::fixture_type::{Attribute, Channel, ModeCondition};
     use common::physical_unit::PhysicalUnit;
 
     fn attribute(name: &str, group: Option<&str>) -> Attribute {
@@ -143,7 +160,7 @@ mod tests {
         };
         let scope = head.channel_scope(name)?;
 
-        Ok((scope.name.unwrap_or_default(), scope.channels.into_iter().map(|channel| channel.name).collect()))
+        Ok((scope.name.unwrap_or_default(), scope.channels.into_iter().chain(scope.mode_masters).map(|channel| channel.name).collect()))
     }
 
     #[test]

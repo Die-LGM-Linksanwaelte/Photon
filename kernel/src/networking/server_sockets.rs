@@ -16,7 +16,7 @@ use common::networking::messages::TcpServerMessage::{CommandOutput, ImplicitComm
 use common::networking::subscription_objects::{SubscribeTopic, UpdateMode};
 use crate::networking::connection_engine::{ClientSession, ConnectionID, NEXT_CONNECTION_ID, SERVER_STATE};
 use crate::networking::message_reader::{read_message, MAX_MESSAGE_SIZE_LOGGED_IN, MAX_MESSAGE_SIZE_LOGGED_OUT};
-use crate::networking::subscriptions::{add_subscription, current_payload, notify_changed, remove_subscription};
+use crate::networking::subscriptions::{add_subscription, current_payload, notify_changed, remove_subscription, resend_subscriptions};
 use crate::fixture::{end_programmer, get_feature_catalog};
 use crate::user::User;
 use crate::gdtf::{gdtf_details, import_gdtf};
@@ -415,8 +415,6 @@ fn update_login_status(
                 }
 
                 session.active_connection = Some((tx_channel.clone(), connection_id));
-                // The user has their locks again
-                notify_changed(SubscribeTopic::Programmer);
 
                 if *clear_subscriptions {
                     session.subscriptions.clear();
@@ -446,10 +444,22 @@ fn update_login_status(
         _ => (old_token, None)
     };
 
+    let resumed_session = match &response {
+        Some(TcpServerMessage::ReloginOk { token }) => Some(*token),
+        _ => None,
+    };
+
     if let Some(response) = response {
         if let Err(e) = tx_channel.send(response) {
             r_log!(Error,"[Conn {}] Error sending the auth response to the channel: {}", connection_id, e);
         }
+    }
+
+    // After the response, so the client already knows that it is logged in
+    if let Some(token) = resumed_session {
+        resend_subscriptions(token);
+        // The user has their locks again
+        notify_changed(SubscribeTopic::Programmer);
     }
 
     new_token
@@ -681,6 +691,32 @@ mod tests {
         }];
         on_fixtures_update(fixtures.clone());
         assert_eq!(receive_fixtures(&mut client), fixtures);
+    }
+
+    #[test]
+    fn resumed_sessions_get_their_topics_again() {
+        let mut client = connect();
+        send(&mut client, &TcpClientMessage::Login {
+            password: String::new(), user_name: "test".into(), user_role: UserRole::Programmer
+        });
+        let TcpServerMessage::LoginOk { token } = receive(&mut client) else { panic!("Expected LoginOk") };
+        send(&mut client, &TcpClientMessage::Subscribe {
+            topic: SubscribeTopic::DMXConfiguration, update_mode: UpdateMode::OnChange
+        });
+        assert!(matches!(receive(&mut client), TcpServerMessage::TopicUpdate { .. }));
+        drop(client);
+
+        let mut client = connect();
+        send(&mut client, &TcpClientMessage::Relogin { user_id: token, clear_subscriptions: false });
+        assert!(matches!(receive(&mut client), TcpServerMessage::ReloginOk { .. }));
+        assert!(matches!(receive(&mut client), TcpServerMessage::TopicUpdate { .. }));
+        drop(client);
+
+        let mut client = connect();
+        send(&mut client, &TcpClientMessage::Relogin { user_id: token, clear_subscriptions: true });
+        assert!(matches!(receive(&mut client), TcpServerMessage::ReloginOk { .. }));
+        send(&mut client, &TcpClientMessage::ExecuteCommand { command: "help".into(), response_id: 7 });
+        assert!(matches!(receive(&mut client), CommandOutput { .. }));
     }
 
     #[test]

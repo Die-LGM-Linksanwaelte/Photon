@@ -39,7 +39,7 @@ LazyLock::new(|| RwLock::new(ContinuousBuffer::new()));
 enum UpdateRequest {
     /// A topic has changed, so all of its subscribers need the new state soon.
     Changed(SubscribeTopic),
-    /// A new subscriber needs the current state immediately.
+    /// A new or returning subscriber needs the current state immediately.
     Subscribed(SessionID, SubscribeTopic),
 }
 
@@ -73,6 +73,20 @@ pub fn add_subscription(token: SessionID, topic: SubscribeTopic) {
 pub fn remove_subscription(token: SessionID, topic: SubscribeTopic) {
     if let Some(session) = SERVER_STATE.write().unwrap().get_mut(&token) {
         session.subscriptions.retain(|subscribed_topic| *subscribed_topic != topic);
+    }
+}
+
+/// Sends the current state of all subscribed topics to a session that was resumed, because it has missed all changes in the
+/// meantime.
+///
+/// # Arguments
+///
+/// * `token` - The unique session identifier of the resumed session.
+pub fn resend_subscriptions(token: SessionID) {
+    if let Some(session) = sessions().get(&token) {
+        for topic in &session.subscriptions {
+            request_update(UpdateRequest::Subscribed(token, *topic));
+        }
     }
 }
 

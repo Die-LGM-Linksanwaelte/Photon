@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::sync::mpsc::Sender;
 use common::attribute_value::ValueInput;
 use common::fixture::{ChannelInUniverse, FixtureError, FixtureSummary, FixtureTypeId};
+use common::programmer_state::ProgrammerState;
 use crate::fixture::fixture_type::FixtureType;
 use crate::user::User;
 
@@ -39,6 +40,8 @@ pub(super) enum FixtureCommand {
     /// Moves the values of disconnected users to the programmer of the owner. Without a name, it adopts all of them.
     AdoptProgrammers { owner: User, name: Option<String>, reply_to: Reply },
     ListProgrammer { owner: User, reply_to: Sender<Vec<ProgrammerEntry>> },
+    /// Everything the client of the owner has to know about the current values.
+    GetProgrammerState { owner: User, reply_to: Sender<ProgrammerState> },
     GetType { fixture: String, reply_to: Sender<Result<Arc<FixtureType>, FixtureError>> },
     /// The answer is `None` if there is no type with this ID.
     GetTypeById { id: FixtureTypeId, reply_to: Sender<Option<Arc<FixtureType>>> },

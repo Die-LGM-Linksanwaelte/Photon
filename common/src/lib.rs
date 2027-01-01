@@ -20,6 +20,7 @@
 //! * **`logging`**: Provides a robust, thread-safe, and asynchronous logging infrastructure with customizable sinks
 //! (e.g., terminal and file output) and distinct severity levels.
 //! * **`physical_unit`**: The units of attribute values, for example degrees for Pan.
+//! * **`programmer_state`**: Tells clients which values are set, and which channels are locked by other users.
 //! * **`networking`**: Outlines the comprehensive TCP communication protocol. This includes session management,
 //! client/server message definitions, and the real-time data subscription system.
 #[macro_use]
@@ -32,4 +33,5 @@ pub mod fixture;
 pub mod gdtf;
 pub mod networking;
 pub mod physical_unit;
+pub mod programmer_state;
 pub mod cli_actions;

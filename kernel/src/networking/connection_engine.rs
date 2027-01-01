@@ -5,7 +5,7 @@ use std::sync::mpsc::Sender;
 use common::logging::LogLevel::*;
 use common::networking::messages::{TcpServerMessage, UserRole, SessionID};
 use common::networking::messages::TcpServerMessage::ShutdownAnnouncement;
-use common::networking::subscription_objects::{SubscribeTopic, UpdateMode};
+use common::networking::subscription_objects::SubscribeTopic;
 use common::r_log;
 use crate::fixture::TakenNotice;
 use crate::user::User;
@@ -40,7 +40,7 @@ pub struct ClientSession {
     /// Stores the `mpsc::Sender` for dispatching network messages and the physical [`ConnectionID`].
     pub active_connection: Option<(Sender<TcpServerMessage>, ConnectionID)>,
     /// A list of engine state topics this session is currently subscribed to.
-    pub subscriptions: Vec<(SubscribeTopic, UpdateMode)>,
+    pub subscriptions: Vec<SubscribeTopic>,
     
 }
 

@@ -13,11 +13,12 @@ use common::networking::fetch_objects::{FetchPayload, FetchTopic};
 use common::networking::import_objects::{ImportRequest, ImportResult};
 use common::networking::messages::{HandshakeRequest, HandshakeResponse, SessionID, TcpClientMessage, TcpServerMessage};
 use common::networking::messages::TcpServerMessage::{CommandOutput, ImplicitCommandOutput, LogoutOk};
-use common::networking::subscription_objects::UpdateMode;
+use common::networking::subscription_objects::{SubscribeTopic, UpdateMode};
 use crate::networking::connection_engine::{ClientSession, ConnectionID, NEXT_CONNECTION_ID, SERVER_STATE};
 use crate::networking::message_reader::{read_message, MAX_MESSAGE_SIZE_LOGGED_IN, MAX_MESSAGE_SIZE_LOGGED_OUT};
-use crate::networking::subscriptions::{add_subscription, current_payload, remove_subscription};
+use crate::networking::subscriptions::{add_subscription, current_payload, notify_changed, remove_subscription};
 use crate::fixture::{end_programmer, get_feature_catalog};
+use crate::user::User;
 use crate::gdtf::{gdtf_details, import_gdtf};
 use crate::cli::run_command;
 use crate::cli::execute_implicit_cli_action;
@@ -237,6 +238,8 @@ fn read_thread(stream: &mut TcpStream, connection_id: ConnectionID, tx_channel: 
             match session.active_connection.as_ref().map(|tuple| tuple.1) {
                 Some(active_id) if active_id == connection_id => {
                     session.active_connection = None;
+                    // The locks of the user are gone
+                    notify_changed(SubscribeTopic::Programmer);
                     r_log!(Info,"[Conn {}] Cleanup complete. Session {} is now sleeping", connection_id, token);
                 }
 
@@ -412,6 +415,8 @@ fn update_login_status(
                 }
 
                 session.active_connection = Some((tx_channel.clone(), connection_id));
+                // The user has their locks again
+                notify_changed(SubscribeTopic::Programmer);
 
                 if *clear_subscriptions {
                     session.subscriptions.clear();
@@ -466,7 +471,7 @@ fn handle_messages(
 
 
         TcpClientMessage::Subscribe {topic, update_mode} => {
-            add_subscription(&token, &topic, &update_mode);
+            add_subscription(token, topic);
             r_log!(Info,"[Conn {}] {}", connection_id, match update_mode {
                 UpdateMode::OnChange => format!("Client requested updates on changes for {}!", topic),
                 UpdateMode::Continuous => format!("Client requested continuous updates for {}", topic),
@@ -475,13 +480,13 @@ fn handle_messages(
         }
 
         TcpClientMessage::Unsubscribe { topic } => {
-            remove_subscription(&token, &topic);
+            remove_subscription(token, topic);
             r_log!(Info, "[Conn {}] Client unsubscribed from {}.", connection_id, topic);
             None
         }
 
         TcpClientMessage::Fetch { topic, response_id } => {
-            Some(TcpServerMessage::FetchResult { result: fetch(&topic), response_id })
+            Some(TcpServerMessage::FetchResult { result: fetch(&topic, token.into()), response_id })
         }
 
         TcpClientMessage::Import { request, response_id } => {
@@ -532,9 +537,10 @@ fn handle_messages(
 /// # Arguments
 ///
 /// * `topic` - The requested data.
-fn fetch(topic: &FetchTopic) -> Result<FetchPayload, String> {
+/// * `user`  - Who has requested it.
+fn fetch(topic: &FetchTopic, user: User) -> Result<FetchPayload, String> {
     match topic {
-        FetchTopic::Current(topic) => Ok(FetchPayload::Current(current_payload(topic))),
+        FetchTopic::Current(topic) => Ok(FetchPayload::Current(current_payload(*topic, user))),
         FetchTopic::GdtfDetails { hash } => gdtf_details(hash).map(FetchPayload::GdtfDetails),
         FetchTopic::FeatureCatalog { type_id } => get_feature_catalog(*type_id)
             .map(FetchPayload::FeatureCatalog)
@@ -568,10 +574,11 @@ mod tests {
     use super::*;
     use common::networking::import_objects::{FileContent, GdtfSource};
     use common::networking::messages::{get_protocol_version, UserRole};
-    use common::networking::subscription_objects::{SubscribeTopic, TopicPayload};
+    use common::networking::subscription_objects::TopicPayload;
     use crate::gdtf::{init_storage, test_gdtf, GdtfStorage};
     use common::fixture::{FixtureSummary, FixtureTypeId};
     use crate::networking::{on_dmx_config_update, on_fixtures_update};
+    use crate::networking::update_schedule::MIN_UPDATE_INTERVAL;
     use serde::Serialize;
     use serde::de::DeserializeOwned;
 
@@ -649,6 +656,8 @@ mod tests {
         assert!(matches!(receive(&mut client), CommandOutput { .. }));
 
         on_dmx_config_update(vec![]);
+        // The update would be delayed, because the last one was just sent
+        thread::sleep(MIN_UPDATE_INTERVAL * 2);
         run_command(&mut client);
         assert!(matches!(receive(&mut client), CommandOutput { .. }));
     }

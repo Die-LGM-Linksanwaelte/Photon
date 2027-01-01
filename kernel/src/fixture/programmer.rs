@@ -69,6 +69,17 @@ impl Programmers {
         self.programmers.values().filter_map(Programmer::live)
     }
 
+    /// The live values of everybody except one user, and who has set them
+    pub fn live_values_of_others(
+        &self, owner: User
+    ) -> impl Iterator<Item = (User, FixtureId, &ChannelKey, &FunctionValue)> {
+        self.programmers.iter().filter(move |(user, _)| **user != owner).flat_map(|(user, programmer)| {
+            programmer.live().into_iter().flatten().flat_map(|(fixture, values)| {
+                values.iter().map(|(channel, value)| (*user, *fixture, channel, value))
+            })
+        })
+    }
+
     pub fn get(&self, owner: User) -> Option<&Programmer> {
         self.programmers.get(&owner)
     }

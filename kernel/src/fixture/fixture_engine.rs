@@ -1,3 +1,5 @@
+mod programmer_state;
+
 use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 use std::sync::{mpsc, Arc, OnceLock};
@@ -8,16 +10,18 @@ use common::dmx_plan::{DmxPlan, OutputUpdate};
 use common::feature_catalog::{ChannelKey, FeatureCatalog, FixturePart};
 use common::fixture::{ChannelInUniverse, FixtureError, FixtureSummary, FixtureTypeId, FixtureTypeSource};
 use common::logging::LogLevel::Info;
+use common::networking::subscription_objects::SubscribeTopic;
+use common::programmer_state::ProgrammerState;
 use common::r_debug_log;
 use crate::fixture::fixture_command::{
     FixtureCommand, ProgrammerEntry, RequestedType, TakenNotice, ValueState
 };
 use crate::fixture::fixture_type::{FixtureType, KnownTypes};
 use crate::fixture::patch::{Fixture, FixtureId, Patch};
-use crate::fixture::programmer::{without_duplicates, ChannelValues, FixtureValues, Programmers};
+use crate::fixture::programmer::{without_duplicates, ChannelValues, FixtureValues, Programmer, Programmers};
 use crate::fixture::selection::ChannelScope;
 use crate::gdtf::load_fixture_type;
-use crate::networking::{notify_taken, on_dmx_config_update, on_fixtures_update, sessions, Sessions};
+use crate::networking::{notify_changed, notify_taken, on_dmx_config_update, on_fixtures_update, sessions, Sessions};
 use crate::user::User;
 
 /// Owns all fixtures and programmers. It runs in its own thread, so all changes happen one after another.
@@ -80,6 +84,7 @@ impl FixtureEngine {
                 on_fixtures_update(self.summaries());
             }
             if change != Change::Nothing {
+                notify_changed(SubscribeTopic::Programmer);
                 interface.send(self.output_update()).expect("The interface has stopped");
             }
         }
@@ -144,6 +149,11 @@ impl FixtureEngine {
             FixtureCommand::ListProgrammer { owner, reply_to } => {
                 let owner = self.programmers.resolve_owner(owner, sessions);
                 let _ = reply_to.send(self.list_programmer(owner));
+                Change::Nothing
+            }
+            FixtureCommand::GetProgrammerState { owner, reply_to } => {
+                let owner = self.programmers.resolve_owner(owner, sessions);
+                let _ = reply_to.send(self.programmer_state(owner, sessions));
                 Change::Nothing
             }
             FixtureCommand::GetType { fixture, reply_to } => {
@@ -352,16 +362,21 @@ impl FixtureEngine {
                     fixture: fixture.name_of(part),
                     attribute: fixture.fixture_type.attribute_name(channel, &value.function)?.to_string(),
                     value: value.value.to_string(),
-                    state: if programmer.live().is_none() {
-                        ValueState::Blind
-                    } else if is_suppressed {
-                        ValueState::SuppressedBy(self.programmers.live_owner(id, channel).into_iter().collect())
-                    } else {
-                        ValueState::Live
-                    },
+                    state: self.state_of(programmer, id, channel, is_suppressed),
                 })
             })
             .collect()
+    }
+
+    /// The state of a single value in a programmer
+    fn state_of(&self, programmer: &Programmer, id: FixtureId, channel: &ChannelKey, is_suppressed: bool) -> ValueState {
+        if programmer.live().is_none() {
+            ValueState::Blind
+        } else if is_suppressed {
+            ValueState::SuppressedBy(self.programmers.live_owner(id, channel).into_iter().collect())
+        } else {
+            ValueState::Live
+        }
     }
 
     fn summaries(&self) -> Vec<FixtureSummary> {
@@ -574,6 +589,11 @@ pub fn list_programmer(owner: User) -> Vec<ProgrammerEntry> {
     request(|reply_to| FixtureCommand::ListProgrammer { owner, reply_to })
 }
 
+/// Describes all current values for the client of the owner. Must not be called while the session list is locked.
+pub fn get_programmer_state(owner: User) -> ProgrammerState {
+    request(|reply_to| FixtureCommand::GetProgrammerState { owner, reply_to })
+}
+
 /// Removes the values of a fixture from the programmer of the owner.
 ///
 /// # Arguments
@@ -620,6 +640,7 @@ mod tests {
     use common::fixture::ChannelDefinition;
     use common::networking::messages::UserRole;
     use common::physical_unit::PhysicalUnit;
+    use common::programmer_state::{ForeignValue, OwnValueState, ProgrammerMode};
     use crate::fixture::fixture_type::{assign_subfixtures, Attribute, Channel, Function, ModeCondition};
     use crate::networking::ClientSession;
     use ValueInput::Percent;
@@ -744,6 +765,62 @@ mod tests {
 
         engine.add_fixture("C".into(), RequestedType::Custom("Head".into()), &[(0, 0)]).unwrap();
         assert_eq!(engine.summaries()[0].type_id, id);
+    }
+
+    fn sessions_of(ben_role: UserRole, is_anna_connected: bool) -> Sessions {
+        [
+            (1, ClientSession::new_test("Anna", UserRole::Programmer, is_anna_connected)),
+            (2, ClientSession::new_test("Ben", ben_role, true)),
+        ].into()
+    }
+
+    #[test]
+    fn clients_see_who_locks_their_channels() {
+        let sessions = sessions_of(UserRole::Programmer, true);
+        let mut engine = engine();
+        engine.set_value(ANNA, "A", "Dimmer", &Percent(100.0), &sessions).unwrap();
+        engine.set_value(BEN, "A", "Dimmer", &Percent(0.0), &sessions).unwrap();
+
+        let anna = engine.programmer_state(ANNA, &sessions);
+        assert_eq!((anna.mode, &anna.own_values[0].state), (ProgrammerMode::Live, &OwnValueState::Live));
+        // Suppressed values are nobody else's business
+        assert!(anna.live_values_of_others.is_empty());
+
+        let ben = engine.programmer_state(BEN, &sessions);
+        assert_eq!(ben.own_values[0].state, OwnValueState::Suppressed { by: Some("\"Anna\"".into()) });
+        assert_eq!(ben.live_values_of_others, [ForeignValue {
+            fixture: "A".into(),
+            channel: anna.own_values[0].channel.clone(),
+            value: anna.own_values[0].value.clone(),
+            user: "\"Anna\"".into(),
+            is_locked: true,
+        }]);
+
+        engine.programmers.clear(ANNA);
+        let ben = engine.programmer_state(BEN, &sessions);
+        assert_eq!(ben.own_values[0].state, OwnValueState::Suppressed { by: None });
+    }
+
+    #[test]
+    fn values_of_disconnected_users_are_not_locked() {
+        let mut engine = engine();
+        engine.set_value(ANNA, "A", "Dimmer", &Percent(100.0), &both()).unwrap();
+
+        let state = engine.programmer_state(BEN, &sessions_of(UserRole::Programmer, false));
+        assert!(!state.live_values_of_others[0].is_locked);
+    }
+
+    #[test]
+    fn clients_see_why_they_are_blind() {
+        let mut engine = engine();
+        engine.programmers.go_blind(BEN);
+        engine.set_value(BEN, "A", "Dimmer", &Percent(100.0), &both()).unwrap();
+
+        let state = engine.programmer_state(BEN, &both());
+        assert_eq!((state.mode, &state.own_values[0].state), (ProgrammerMode::Blind, &OwnValueState::Blind));
+        assert!(engine.programmer_state(ANNA, &both()).live_values_of_others.is_empty());
+        let mode = engine.programmer_state(BEN, &sessions_of(UserRole::BlindProgrammer, true)).mode;
+        assert_eq!(mode, ProgrammerMode::AlwaysBlind);
     }
 
     #[test]

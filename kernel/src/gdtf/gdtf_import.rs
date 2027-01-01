@@ -3,14 +3,14 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 use common::gdtf::{GdtfDetails, GdtfHash, GdtfInfo, GdtfWarning, GdtfWarningKind};
 use common::logging::LogLevel::{Error, Info};
 use common::networking::import_objects::{FileContent, GdtfSource};
-use common::networking::subscription_objects::GdtfList;
+use common::networking::subscription_objects::{GdtfList, SubscribeTopic};
 use common::r_log;
 use gdtf_parser::{GdtfFile, VerifyWarning};
 use gdtf_parser::gdtf_share::{GdtfShare, ShareError};
 use crate::fixture::fixture_type::FixtureType;
 use crate::gdtf::GdtfStorage;
 use crate::gdtf::mode_translation::translate_mode;
-use crate::networking::on_gdtfs_update;
+use crate::networking::notify_changed;
 
 /// The global folder with all GDTFs. Stays empty if the folder can't be opened, so the rest of the kernel still works.
 static GDTF_STORAGE: OnceLock<Mutex<GdtfStorage>> = OnceLock::new();
@@ -48,7 +48,7 @@ pub fn import_gdtf(source: GdtfSource) -> Result<GdtfDetails, String> {
     };
 
     let details = store(&bytes, rid)?;
-    on_gdtfs_update(list_gdtfs());
+    notify_changed(SubscribeTopic::Gdtfs);
 
     Ok(details)
 }

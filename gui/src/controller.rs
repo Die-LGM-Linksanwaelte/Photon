@@ -11,8 +11,7 @@
 
 use std::cmp::PartialEq;
 use crate::canvas::CanvasLayout;
-use crate::configuration::GuiLayout;
-use crate::controller::UiEvent::SetConnectionState;
+use crate::configuration::{GuiConfig, GuiLayout};
 use crate::network::connection_state::SessionState::{LoggedIn, LoggedOut, LoginFailed};
 use crate::network::connection_state::{ConnectionState, SessionState};
 use crate::network::udp_client::MAX_CHANNEL;
@@ -21,7 +20,7 @@ use crate::panels::terminal::TextFragment;
 use crate::panels::{Tab, TabSaveData};
 use common::logging::LogLevel;
 use common::logging::LogLevel::*;
-use common::networking::messages::{TcpClientMessage, TcpServerMessage, UserRole};
+use common::networking::messages::{SessionID, TcpClientMessage, TcpServerMessage, UserRole};
 use common::networking::subscription_objects::{SubscribeTopic, TopicPayload, UpdateMode};
 use common::{r_debug_log, r_log};
 use eframe::egui::Color32;
@@ -67,6 +66,10 @@ pub enum UiEvent {
         /// The requested user role (e.g., Programmer, Showrunner).
         user_role: UserRole,
     },
+    /// Requests resumption of a previously authenticated session.
+    ReloginRequest {
+        token: SessionID,
+    },
     /// Requests a user session logout from the kernel server.
     LogoutRequest,
     /// Forcefully disconnects the TCP network connection.
@@ -91,6 +94,7 @@ pub enum UiEvent {
     ClearCanvasSlot(usize),
 }
 
+/// Implements the `Display` trait for [`UiEvent`] to provide human-readable string representations.
 impl Display for UiEvent {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
@@ -99,13 +103,14 @@ impl Display for UiEvent {
             }
             UiEvent::LoginRequest {
                 user_name,
-                password,
+                password: _,
                 user_role,
             } => write!(
                 f,
-                "LoginRequest, username: {},password: {}, role: {}",
-                user_name, password, user_role
+                "LoginRequest, username: {}, role: {}",
+                user_name, user_role
             ),
+            UiEvent::ReloginRequest { .. } => write!(f, "ReloginRequest"),
             UiEvent::SetConnectionState { state } => write!(f, "SetConnectionState: {}", state),
             UiEvent::LogoutRequest => write!(f, "LogoutRequest"),
             UiEvent::DisconnectRequest => write!(f, "DisconnectRequest"),
@@ -163,6 +168,7 @@ pub(crate) fn handle_dmx_data(
     }
 }
 
+/// Returns the count of tabs in the docking tree that are of the same variant type as the provided tab.
 pub fn get_tab_count<'a>(tab: &Tab, tabs: impl Iterator<Item = &'a Tab>) -> u32 {
     tabs.filter(|candidate| tab.is_same_type(candidate)).count() as u32
 }
@@ -197,6 +203,7 @@ pub fn log_level_to_color32(level: LogLevel) -> Color32 {
     }
 }
 
+/// Saves the current GUI layout to a JSON file at the specified path.
 fn save_gui_layout(path_buf: PathBuf, tree: &mut DockState<Tab>, user_role: UserRole) {
     if let Some(parent) = path_buf.parent() {
         let _ = std::fs::create_dir_all(parent);
@@ -237,6 +244,7 @@ fn save_gui_layout(path_buf: PathBuf, tree: &mut DockState<Tab>, user_role: User
     }
 }
 
+/// Loads a GUI layout from a JSON file and applies it to the docking tree.
 fn load_gui_layout(path_buf: PathBuf, tree: &mut DockState<Tab>) {
     let file = match std::fs::File::open(&path_buf) {
         Ok(f) => f,
@@ -345,6 +353,7 @@ fn process_terminal_command(
     }
 }
 
+/// Implements `PartialEq` for references to [`GuiMode`] to allow comparison between `&GuiMode` and `GuiMode`.
 impl PartialEq<GuiMode> for &GuiMode {
     fn eq(&self, other: &GuiMode) -> bool {
         match (self, other) {
@@ -363,6 +372,7 @@ impl PartialEq<GuiMode> for &GuiMode {
 /// * `tree` - Mutable reference to the UI docking tree.
 pub(crate) fn handle_incoming_network_data(
     tcp_receiver: &mut Option<Receiver<TcpServerMessage>>,
+    gui_config: &mut GuiConfig,
     tree: &mut DockState<Tab>,
     canvas_layout: &mut CanvasLayout,
     ui_mode: &GuiMode
@@ -405,6 +415,7 @@ pub(crate) fn handle_incoming_network_data(
                 }
                 TcpServerMessage::LoginOk { token } => {
                     r_log!(UserSuccess, "Login Successful! Token: {}", token);
+                    save_session_token(gui_config, Some(token));
                     send_ui_event(UiEvent::SetConnectionState {
                         state: ConnectionState::Connected {
                             session_state: LoggedIn,
@@ -421,6 +432,7 @@ pub(crate) fn handle_incoming_network_data(
                 }
                 TcpServerMessage::LogoutOk => {
                     r_log!(UserSuccess, "Logout Successful");
+                    save_session_token(gui_config, None);
                     send_ui_event(UiEvent::SetConnectionState {
                         state: ConnectionState::Connected {
                             session_state: LoggedOut,
@@ -460,15 +472,25 @@ pub(crate) fn handle_incoming_network_data(
                 }
                 TcpServerMessage::ReloginOk { token } => {
                     r_log!(UserSuccess, "Relogin Successful! Token: {}", token);
-                    //TODO..
+                    save_session_token(gui_config, Some(token));
+                    send_ui_event(UiEvent::SetConnectionState {
+                        state: ConnectionState::Connected {
+                            session_state: LoggedIn,
+                        },
+                    });
                 }
                 TcpServerMessage::ReloginFailed { reason } => {
                     r_log!(UserError, "Relogin failed: {}", reason);
-                    //TODO..
+                    save_session_token(gui_config, None);
+                    send_ui_event(UiEvent::SetConnectionState {
+                        state: ConnectionState::Connected {
+                            session_state: LoginFailed(reason),
+                        },
+                    });
                 }
                 TcpServerMessage::Kicked { reason } => {
                     r_log!(UserError, "Client was kicked: {}", reason);
-                    send_ui_event(SetConnectionState {
+                    send_ui_event(UiEvent::SetConnectionState {
                         state: ConnectionState::Kicked,
                     });
                 }
@@ -479,6 +501,12 @@ pub(crate) fn handle_incoming_network_data(
             }
         }
     }
+}
+
+/// Saves the session token in the app config and persists it to disk.
+fn save_session_token(gui_config: &mut GuiConfig, token: Option<SessionID>) {
+    gui_config.session.token = token;
+    gui_config.save(&crate::APP_CONFIG_DIR.join("gui_config.json"));
 }
 
 /// Drains and processes all queued [`UiEvent`] items sent from UI interactions or network handlers.
@@ -529,6 +557,23 @@ pub(crate) fn handle_events(
                         "Failed to send execute command: tcp sender doesn't exist"
                     );
                 }
+            }
+            UiEvent::ReloginRequest { token } => {
+                if let Some(tcp_sender) = tcp_sender {
+                    if let Err(error) = tcp_sender.send(TcpClientMessage::Relogin {
+                        user_id: token,
+                        clear_subscriptions: false,
+                    }) {
+                        r_log!(Error, "Failed to send relogin request: {}", error);
+                    } else {
+                        *connection_state = ConnectionState::Connected {
+                            session_state: SessionState::LoginPending,
+                        };
+                    }
+                } else {
+                    r_log!(Error, "Failed to send relogin request: TCP sender doesn't exist");
+                }
+                r_log!(Info, "Relogin request sent for token: {}", token);
             }
             UiEvent::SetConnectionState { state } => {
                 r_log!(Info, "New ConnectionState: {}", state);
@@ -581,7 +626,6 @@ pub(crate) fn handle_events(
                 *connection_state = ConnectionState::Disconnected;
             }
             UiEvent::SubscribeRequest { topic , update_mode } => {
-                //TODO: Subscribe Mode hinzufügen
                 let msg = TcpClientMessage::Subscribe {
                     topic: topic.clone(),
                     update_mode: update_mode.clone(),

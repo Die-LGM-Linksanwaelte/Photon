@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
 use common::attribute_value::ValueInput;
-use common::fixture::{ChannelInUniverse, FixtureError};
+use common::fixture::{ChannelInUniverse, FixtureError, FixtureSummary, FixtureTypeId};
 use crate::fixture::fixture_type::FixtureType;
 use crate::user::User;
 
@@ -40,6 +40,8 @@ pub(super) enum FixtureCommand {
     AdoptProgrammers { owner: User, name: Option<String>, reply_to: Reply },
     ListProgrammer { owner: User, reply_to: Sender<Vec<ProgrammerEntry>> },
     GetType { fixture: String, reply_to: Sender<Result<Arc<FixtureType>, FixtureError>> },
+    /// The answer is `None` if there is no type with this ID.
+    GetTypeById { id: FixtureTypeId, reply_to: Sender<Option<Arc<FixtureType>>> },
     ListFixtures { reply_to: Sender<Vec<FixtureSummary>> },
 }
 
@@ -82,14 +84,4 @@ pub struct TakenNotice {
     pub fixture: String,
     /// The activation group or attribute, or `None` for everything
     pub name: Option<String>,
-}
-
-/// The basic data of a fixture
-pub struct FixtureSummary {
-    pub name: String,
-    pub fixture_type: String,
-    /// The start addresses of all DMX breaks
-    pub addresses: Vec<ChannelInUniverse>,
-    /// The name of the fixture it is attached to
-    pub parent: Option<String>,
 }

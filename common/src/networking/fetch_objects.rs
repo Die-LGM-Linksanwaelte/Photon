@@ -1,4 +1,6 @@
 use serde::{Deserialize, Serialize};
+use crate::feature_catalog::FeatureCatalog;
+use crate::fixture::FixtureTypeId;
 use crate::gdtf::{GdtfDetails, GdtfHash};
 use crate::networking::subscription_objects::{SubscribeTopic, TopicPayload};
 
@@ -11,6 +13,10 @@ pub enum FetchTopic {
     GdtfDetails {
         hash: GdtfHash
     },
+    /// What the user can control on all fixtures of a type.
+    FeatureCatalog {
+        type_id: FixtureTypeId
+    },
 }
 
 /// Container for the data requested with a [`FetchTopic`].
@@ -20,4 +26,6 @@ pub enum FetchPayload {
     Current(TopicPayload),
     /// The details of the requested GDTF.
     GdtfDetails(GdtfDetails),
+    /// The catalog of the requested fixture type.
+    FeatureCatalog(FeatureCatalog),
 }

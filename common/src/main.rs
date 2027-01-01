@@ -174,6 +174,7 @@ fn main() {
                                             }
                                         }
                                         TopicPayload::Gdtfs(gdtfs) => println!("[Server] Stored GDTFs: {:#?}", gdtfs),
+                                        TopicPayload::Fixtures(fixtures) => println!("[Server] Fixtures: {:#?}", fixtures),
                                     }
                                 }
                                 other_msg => {

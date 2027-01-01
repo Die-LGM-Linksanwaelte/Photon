@@ -1,7 +1,7 @@
 use std::fmt;
 use std::fmt::Formatter;
 use serde::{Deserialize, Serialize};
-use crate::fixture::PropertyType;
+use crate::fixture::{FixtureSummary, PropertyType};
 use crate::gdtf::{GdtfHash, GdtfInfo};
 
 /// Represents the full DMX patch configuration mapped out for the client,
@@ -18,6 +18,8 @@ pub enum SubscribeTopic {
     DMXConfiguration,
     /// All GDTFs stored in the kernel.
     Gdtfs,
+    /// The basic data of all fixtures.
+    Fixtures,
 }
 
 /// Container for the actual data payload dispatched during a topic update.
@@ -27,6 +29,8 @@ pub enum TopicPayload {
     DMXConfiguration(DMXConfigForClientState),
     /// Payload carrying all stored GDTFs.
     Gdtfs(GdtfList),
+    /// Payload carrying all fixtures, in the order in which they were added.
+    Fixtures(Vec<FixtureSummary>),
 }
 
 /// Specifies the frequency and condition under which the server transmits topic updates.
@@ -64,6 +68,7 @@ impl TopicPayload {
         match self {
             TopicPayload::DMXConfiguration(..) => SubscribeTopic::DMXConfiguration,
             TopicPayload::Gdtfs(..) => SubscribeTopic::Gdtfs,
+            TopicPayload::Fixtures(..) => SubscribeTopic::Fixtures,
         }
     }
 }
@@ -74,6 +79,7 @@ impl fmt::Display for SubscribeTopic {
         match self {
             SubscribeTopic::DMXConfiguration => f.write_str("DMXConfiguration"),
             SubscribeTopic::Gdtfs => f.write_str("Gdtfs"),
+            SubscribeTopic::Fixtures => f.write_str("Fixtures"),
         }
     }
 }

@@ -2,12 +2,14 @@
 //!
 //! - [`custom_type`]: Creates types that are defined by a command.
 //! - [`feature_catalog`]: What clients need to know about a type.
+//! - [`known_types`]: Stores each type only once and gives it an ID.
 //! - [`subfixtures`]: Finds the parts of a type that can be used on their own, for example pixels.
 mod custom_type;
-#[allow(dead_code)] //TODO Remove as soon as clients can request it
 mod feature_catalog;
+mod known_types;
 mod subfixtures;
 
+pub use known_types::KnownTypes;
 pub use subfixtures::assign_subfixtures;
 
 use std::fmt;

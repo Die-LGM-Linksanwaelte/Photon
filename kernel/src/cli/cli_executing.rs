@@ -8,12 +8,12 @@ use common::cli_actions::{format_addresses, CliAction, CliActionResponse};
 use common::cli_actions::CliActionResponse::{Ack, FixtureTypeInfo, UnsupportedCommand, ValuesBlind, ValuesSuppressed};
 use common::logging::LogLevel;
 use common::logging::LogLevel::{Info, UserError, UserSuccess, Warning};
-use common::fixture::{ChannelDefinition, FixtureError, FixtureType, FixtureTypeSource};
+use common::fixture::{ChannelDefinition, FixtureError, FixtureSummary, FixtureType, FixtureTypeSource};
 use common::r_debug_log;
 use common::gdtf::GdtfDetails;
 use common::networking::import_objects::{FileContent, GdtfSource};
 use crate::fixture;
-use crate::fixture::{fixture_type, FixtureSummary, ProgrammerEntry, ValueState};
+use crate::fixture::{fixture_type, ProgrammerEntry, ValueState};
 use crate::gdtf;
 use crate::user::User;
 

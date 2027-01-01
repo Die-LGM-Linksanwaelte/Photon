@@ -6,13 +6,16 @@
 //! ## Key Components
 //! - [`FixtureType`]: A simple fixture type that was defined by a command.
 //! - [`FixtureTypeSource`]: Tells the kernel which type a new fixture should have.
+//! - [`FixtureSummary`]: The basic data of an existing fixture for clients.
 //! - [`FixtureError`]: Everything that can go wrong when fixtures are changed.
 
 mod fixture_error;
+mod fixture_summary;
 mod fixture_type;
 mod property_type;
 
 pub use fixture_error::FixtureError;
+pub use fixture_summary::{FixtureSummary, FixtureTypeId};
 pub use fixture_type::{ChannelDefinition, FixtureType, FixtureTypeSource};
 pub use property_type::{ColorPropertyType, PropertyType, SimplePropertyType};
 

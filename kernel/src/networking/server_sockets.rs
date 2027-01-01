@@ -17,7 +17,7 @@ use common::networking::subscription_objects::UpdateMode;
 use crate::networking::connection_engine::{ClientSession, ConnectionID, NEXT_CONNECTION_ID, SERVER_STATE};
 use crate::networking::message_reader::{read_message, MAX_MESSAGE_SIZE_LOGGED_IN, MAX_MESSAGE_SIZE_LOGGED_OUT};
 use crate::networking::subscriptions::{add_subscription, current_payload, remove_subscription};
-use crate::fixture::end_programmer;
+use crate::fixture::{end_programmer, get_feature_catalog};
 use crate::gdtf::{gdtf_details, import_gdtf};
 use crate::cli::run_command;
 use crate::cli::execute_implicit_cli_action;
@@ -536,6 +536,9 @@ fn fetch(topic: &FetchTopic) -> Result<FetchPayload, String> {
     match topic {
         FetchTopic::Current(topic) => Ok(FetchPayload::Current(current_payload(topic))),
         FetchTopic::GdtfDetails { hash } => gdtf_details(hash).map(FetchPayload::GdtfDetails),
+        FetchTopic::FeatureCatalog { type_id } => get_feature_catalog(*type_id)
+            .map(FetchPayload::FeatureCatalog)
+            .ok_or_else(|| format!("There is no fixture type with the ID {}", type_id.0)),
     }
 }
 
@@ -567,7 +570,8 @@ mod tests {
     use common::networking::messages::{get_protocol_version, UserRole};
     use common::networking::subscription_objects::{SubscribeTopic, TopicPayload};
     use crate::gdtf::{init_storage, test_gdtf, GdtfStorage};
-    use crate::networking::on_dmx_config_update;
+    use common::fixture::{FixtureSummary, FixtureTypeId};
+    use crate::networking::{on_dmx_config_update, on_fixtures_update};
     use serde::Serialize;
     use serde::de::DeserializeOwned;
 
@@ -647,6 +651,27 @@ mod tests {
         on_dmx_config_update(vec![]);
         run_command(&mut client);
         assert!(matches!(receive(&mut client), CommandOutput { .. }));
+    }
+
+    #[test]
+    fn subscribers_get_all_fixtures() {
+        let mut client = connect();
+        login(&mut client);
+        let receive_fixtures = |client: &mut TcpStream| match receive(client) {
+            TcpServerMessage::TopicUpdate { data: TopicPayload::Fixtures(fixtures) } => fixtures,
+            other => panic!("Expected the fixtures, got {other:?}"),
+        };
+
+        send(&mut client, &TcpClientMessage::Subscribe {
+            topic: SubscribeTopic::Fixtures, update_mode: UpdateMode::OnChange
+        });
+        assert!(receive_fixtures(&mut client).is_empty());
+
+        let fixtures = vec![FixtureSummary {
+            name: "A".into(), fixture_type: "Head".into(), type_id: FixtureTypeId(0), addresses: vec![(0, 0)], parent: None
+        }];
+        on_fixtures_update(fixtures.clone());
+        assert_eq!(receive_fixtures(&mut client), fixtures);
     }
 
     #[test]

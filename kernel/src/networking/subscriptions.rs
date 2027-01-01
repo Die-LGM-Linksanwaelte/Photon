@@ -1,4 +1,5 @@
 use std::sync::{LazyLock, RwLock};
+use common::fixture::FixtureSummary;
 use common::networking::messages::{TcpServerMessage, SessionID};
 use common::networking::subscription_objects::{DMXConfigForClientState, GdtfList, SubscribeTopic, TopicPayload, UpdateMode};
 use common::networking::subscription_objects::UpdateMode::*;
@@ -12,13 +13,16 @@ use crate::networking::connection_engine::SERVER_STATE;
 struct ContinuousBuffer {
     /// The cached visual representation of the current DMX patch and allocations.
     dmx_config: DMXConfigForClientState,
+    /// The basic data of all fixtures.
+    fixtures: Vec<FixtureSummary>,
 }
 
 impl ContinuousBuffer {
     /// Initializes a new, empty continuous buffer.
     fn new() -> Self {
         Self {
-            dmx_config: vec![vec![]]
+            dmx_config: vec![vec![]],
+            fixtures: vec![],
         }
     }
 }
@@ -77,6 +81,7 @@ pub fn current_payload(topic: &SubscribeTopic) -> TopicPayload {
             TopicPayload::DMXConfiguration(CONTINUOUS_BUFFER.read().unwrap().dmx_config.clone())
         }
         SubscribeTopic::Gdtfs => TopicPayload::Gdtfs(list_gdtfs()),
+        SubscribeTopic::Fixtures => TopicPayload::Fixtures(CONTINUOUS_BUFFER.read().unwrap().fixtures.clone()),
     }
 }
 
@@ -106,6 +111,17 @@ pub fn on_dmx_config_update(data: DMXConfigForClientState) {
     let data = TopicPayload::DMXConfiguration(data);
 
     send_updates(data, OnChange);
+}
+
+/// Updates the cached fixtures and sends them to all clients actively listening for changes.
+///
+/// # Arguments
+///
+/// * `data` - The basic data of all fixtures.
+pub fn on_fixtures_update(data: Vec<FixtureSummary>) {
+    CONTINUOUS_BUFFER.write().unwrap().fixtures = data.clone();
+
+    send_updates(TopicPayload::Fixtures(data), OnChange);
 }
 
 //TODO

@@ -5,24 +5,25 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::thread;
 use common::attribute_value::ValueInput;
 use common::dmx_plan::{DmxPlan, OutputUpdate};
-use common::feature_catalog::{ChannelKey, FixturePart};
-use common::fixture::{ChannelInUniverse, FixtureError, FixtureTypeSource};
+use common::feature_catalog::{ChannelKey, FeatureCatalog, FixturePart};
+use common::fixture::{ChannelInUniverse, FixtureError, FixtureSummary, FixtureTypeId, FixtureTypeSource};
 use common::logging::LogLevel::Info;
 use common::r_debug_log;
 use crate::fixture::fixture_command::{
-    FixtureCommand, FixtureSummary, ProgrammerEntry, RequestedType, TakenNotice, ValueState
+    FixtureCommand, ProgrammerEntry, RequestedType, TakenNotice, ValueState
 };
-use crate::fixture::fixture_type::FixtureType;
+use crate::fixture::fixture_type::{FixtureType, KnownTypes};
 use crate::fixture::patch::{Fixture, FixtureId, Patch};
 use crate::fixture::programmer::{without_duplicates, ChannelValues, FixtureValues, Programmers};
 use crate::fixture::selection::ChannelScope;
 use crate::gdtf::load_fixture_type;
-use crate::networking::{notify_taken, on_dmx_config_update, sessions, Sessions};
+use crate::networking::{notify_taken, on_dmx_config_update, on_fixtures_update, sessions, Sessions};
 use crate::user::User;
 
 /// Owns all fixtures and programmers. It runs in its own thread, so all changes happen one after another.
 #[derive(Default)]
 pub struct FixtureEngine {
+    known_types: KnownTypes,
     /// The types that were defined by commands
     custom_types: HashMap<String, Arc<FixtureType>>,
     patch: Patch,
@@ -38,7 +39,7 @@ pub struct FixtureEngine {
 enum Change {
     Nothing,
     Values,
-    /// Includes the values
+    /// The fixtures themselves, for example their addresses or parents. Includes the values.
     Patch,
 }
 
@@ -76,6 +77,7 @@ impl FixtureEngine {
 
             if change == Change::Patch {
                 on_dmx_config_update(self.patch.dmx_config());
+                on_fixtures_update(self.summaries());
             }
             if change != Change::Nothing {
                 interface.send(self.output_update()).expect("The interface has stopped");
@@ -104,7 +106,7 @@ impl FixtureEngine {
                 answer(reply_to, self.remove_fixture(&name), Change::Patch)
             }
             FixtureCommand::SetParent { name, parent, reply_to } => {
-                answer(reply_to, self.patch.set_parent(&name, parent.as_deref()), Change::Nothing)
+                answer(reply_to, self.patch.set_parent(&name, parent.as_deref()), Change::Patch)
             }
             FixtureCommand::SetValue { owner, fixture, attribute, value, reply_to } => {
                 let owner = self.programmers.resolve_owner(owner, sessions);
@@ -148,8 +150,12 @@ impl FixtureEngine {
                 let _ = reply_to.send(self.patch.find(&fixture).map(|(_, fixture)| fixture.fixture_type.clone()));
                 Change::Nothing
             }
+            FixtureCommand::GetTypeById { id, reply_to } => {
+                let _ = reply_to.send(self.known_types.get(id).cloned());
+                Change::Nothing
+            }
             FixtureCommand::ListFixtures { reply_to } => {
-                let _ = reply_to.send(self.patch.fixtures().map(|fixture| self.summary_of(fixture)).collect());
+                let _ = reply_to.send(self.summaries());
                 Change::Nothing
             }
         }
@@ -159,7 +165,7 @@ impl FixtureEngine {
         match self.custom_types.entry(definition.name.clone()) {
             Entry::Occupied(entry) => Err(FixtureError::FixtureTypeNameAlreadyInUse(entry.key().clone())),
             Entry::Vacant(entry) => {
-                entry.insert(Arc::new(definition.try_into()?));
+                entry.insert(self.known_types.share(definition.try_into()?));
                 Ok(())
             }
         }
@@ -172,19 +178,10 @@ impl FixtureEngine {
             RequestedType::Custom(name) => {
                 self.custom_types.get(&name).cloned().ok_or(FixtureError::UnknownFixtureType(name))?
             }
-            RequestedType::Loaded(fixture_type) => self.share_type(*fixture_type),
+            RequestedType::Loaded(fixture_type) => self.known_types.share(*fixture_type),
         };
 
         self.patch.add(Fixture::new(name, fixture_type, addresses)?)
-    }
-
-    /// Uses the type of an existing fixture if it is the same, so it is only stored once.
-    fn share_type(&self, fixture_type: FixtureType) -> Arc<FixtureType> {
-        self.patch.fixtures()
-            .map(|fixture| &fixture.fixture_type)
-            .find(|existing| ***existing == fixture_type)
-            .cloned()
-            .unwrap_or_else(|| Arc::new(fixture_type))
     }
 
     fn remove_fixture(&mut self, name: &str) -> Result<(), FixtureError> {
@@ -367,10 +364,15 @@ impl FixtureEngine {
             .collect()
     }
 
+    fn summaries(&self) -> Vec<FixtureSummary> {
+        self.patch.fixtures().map(|fixture| self.summary_of(fixture)).collect()
+    }
+
     fn summary_of(&self, fixture: &Fixture) -> FixtureSummary {
         FixtureSummary {
             name: fixture.name.clone(),
             fixture_type: fixture.fixture_type.to_string(),
+            type_id: self.known_types.id_of(&fixture.fixture_type).expect("Every fixture has a known type"),
             addresses: fixture.start_addresses.values().copied().collect(),
             parent: fixture.parent.and_then(|parent| self.patch.get(parent)).map(|parent| parent.name.clone()),
         }
@@ -601,6 +603,12 @@ pub fn get_fixture_type(fixture: String) -> Result<Arc<FixtureType>, FixtureErro
     request(|reply_to| FixtureCommand::GetType { fixture, reply_to })
 }
 
+/// Describes what the user can control on all fixtures of a type. Returns `None` if there is no type with this ID.
+pub fn get_feature_catalog(id: FixtureTypeId) -> Option<FeatureCatalog> {
+    let fixture_type = request(|reply_to| FixtureCommand::GetTypeById { id, reply_to })?;
+    Some(fixture_type.as_ref().into())
+}
+
 /// Returns the basic data of all fixtures.
 pub fn list_fixtures() -> Vec<FixtureSummary> {
     request(|reply_to| FixtureCommand::ListFixtures { reply_to })
@@ -708,6 +716,34 @@ mod tests {
         engine.add_fixture("C".into(), fixture_type, &[(9, 0)]).unwrap();
         let types: Vec<_> = engine.patch.fixtures().map(|fixture| &fixture.fixture_type).collect();
         assert!(Arc::ptr_eq(types[0], types[2]));
+    }
+
+    #[test]
+    fn summaries_contain_parents_and_ids_of_the_types() {
+        let mut engine = engine();
+        let grouping = RequestedType::Loaded(Box::new(FixtureType::new_grouping()));
+        engine.add_fixture("truss".into(), grouping, &[]).unwrap();
+        let (reply_to, _reply) = mpsc::channel();
+        let command = FixtureCommand::SetParent { name: "A".into(), parent: Some("truss".into()), reply_to };
+        assert_eq!(engine.handle(command, &both()), Change::Patch);
+
+        let summaries = engine.summaries();
+        assert_eq!(summaries[0].parent.as_deref(), Some("truss"));
+        assert_eq!(summaries[0].type_id, summaries[1].type_id);
+        assert_ne!(summaries[0].type_id, summaries[2].type_id);
+        assert_eq!(engine.known_types.get(summaries[1].type_id).unwrap().name, "Head");
+    }
+
+    #[test]
+    fn ids_of_types_stay_valid_without_fixtures() {
+        let mut engine = engine();
+        let id = engine.summaries()[0].type_id;
+        engine.remove_fixture("A").unwrap();
+        engine.remove_fixture("B").unwrap();
+        assert!(engine.known_types.get(id).is_some());
+
+        engine.add_fixture("C".into(), RequestedType::Custom("Head".into()), &[(0, 0)]).unwrap();
+        assert_eq!(engine.summaries()[0].type_id, id);
     }
 
     #[test]

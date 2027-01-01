@@ -309,6 +309,7 @@ mod tests {
             manufacturer: "M".into(),
             mode: "Mode".into(),
             attributes,
+            can_have_children: true,
             subfixtures: assign_subfixtures(&mut channels),
             channels,
             relations: vec![],

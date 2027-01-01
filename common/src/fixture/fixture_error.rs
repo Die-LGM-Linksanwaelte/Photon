@@ -24,6 +24,10 @@ pub enum FixtureError {
     UnknownFixture(String),
     /// The fixture has no part with this name that can be used on its own.
     UnknownSubfixture { fixture: String, name: String, available: Vec<String> },
+    /// Nothing can be attached to this fixture, because its GDTF doesn't allow it.
+    CannotHaveChildren(String),
+    /// The fixture can't be attached to itself or to something that is attached to it.
+    CircularParent { fixture: String, parent: String },
     /// The fixture needs one start address for each of its DMX breaks.
     WrongAddressCount { expected: usize, given: usize },
     /// The channel number is not below [`MAX_CHANNEL`].
@@ -48,6 +52,27 @@ pub enum FixtureError {
     NothingToAdopt(Option<String>),
 }
 
+impl FixtureError {
+    /// Combines the errors of two fixtures. What is available on one of them is added to the other one, everything else is
+    /// only kept from the first error.
+    pub fn combine(mut self, other: Self) -> Self {
+        use FixtureError::*;
+
+        if let (
+            UnknownAttribute { available, .. }, UnknownAttribute { available: other, .. }
+        ) | (
+            UnknownChannelSet { available, .. }, UnknownChannelSet { available: other, .. }
+        ) = (&mut self, other) {
+            for name in other {
+                if !available.contains(&name) {
+                    available.push(name);
+                }
+            }
+        }
+        self
+    }
+}
+
 impl Display for FixtureError {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         use FixtureError::*;
@@ -68,6 +93,13 @@ impl Display for FixtureError {
             UnknownSubfixture { fixture, name, available } => {
                 write!(f, "\"{fixture}\" has no subfixture \"{name}\". Available: {}", available.join(", "))
             }
+            CannotHaveChildren(name) => write!(f, "Nothing can be attached to \"{name}\", its GDTF doesn't allow it"),
+            CircularParent { fixture, parent } if fixture == parent => {
+                write!(f, "\"{fixture}\" can't be attached to itself")
+            }
+            CircularParent { fixture, parent } => {
+                write!(f, "\"{fixture}\" can't be attached to \"{parent}\", because \"{parent}\" is already attached to it")
+            }
             WrongAddressCount { expected, given } => {
                 write!(f, "The fixture needs {expected} start addresses, one for each DMX break, but got {given}")
             }
@@ -76,6 +108,9 @@ impl Display for FixtureError {
             }
             UniverseOutOfRange => write!(f, "The fixture exceeds the last universe {}", MAX_UNIVERSE - 1),
             ChannelAlreadyInUse(channel) => write!(f, "At least one channel overlaps with {channel}"),
+            UnknownAttribute { attribute, available } if available.is_empty() => {
+                write!(f, "There is no attribute \"{attribute}\"")
+            }
             UnknownAttribute { attribute, available } => {
                 write!(f, "There is no attribute \"{attribute}\". Available: {}", available.join(", "))
             }

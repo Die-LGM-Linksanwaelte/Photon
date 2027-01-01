@@ -69,6 +69,17 @@ fn parse_cli_string(command: &str) -> Result<CliAction, String> {
         ["remove", name] => Ok(CliAction::FixtureRemove { fixture_name: name.to_string() }),
         ["remove", ..] => Err("Error: \"remove\" needs a fixture as argument".to_string()),
 
+        ["grouping", name] => new_add_action(name, FixtureTypeSource::Grouping, &[]),
+        ["grouping", ..] => Err("Error: \"grouping\" needs a name as argument. Names with spaces need quotes.".to_string()),
+
+        ["attach", name, parent] => Ok(CliAction::FixtureAttach {
+            fixture_name: name.to_string(), parent_name: parent.to_string()
+        }),
+        ["attach", ..] => Err("Error: \"attach\" needs a fixture, and the fixture or grouping it should be attached to, as \
+            arguments. Names with spaces need quotes.".to_string()),
+        ["detach", name] => Ok(CliAction::FixtureDetach { fixture_name: name.to_string() }),
+        ["detach", ..] => Err("Error: \"detach\" needs a fixture as argument".to_string()),
+
         ["set", name, attribute, _] => Ok(CliAction::FixtureSet {
             name: name.to_string(), attribute: attribute.to_string(), value: parse_value(&words[3])?
         }),
@@ -362,5 +373,16 @@ mod tests {
         assert_error("adopt Default User", "need quotes");
         assert_error("take", "needs a fixture");
         assert_error("blind A", "no arguments");
+    }
+
+    #[test]
+    fn fixtures_can_be_attached_to_groupings() {
+        assert_eq!(parse("grouping \"Truss 1\""), debug(CliAction::FixtureAdd {
+            name: "Truss 1".into(), fixture_type: FixtureTypeSource::Grouping, addresses: vec![]
+        }));
+        assert_eq!(parse("attach A \"Truss 1\""), debug(CliAction::FixtureAttach {
+            fixture_name: "A".into(), parent_name: "Truss 1".into()
+        }));
+        assert_eq!(parse("detach A"), debug(CliAction::FixtureDetach { fixture_name: "A".into() }));
     }
 }

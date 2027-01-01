@@ -150,6 +150,7 @@ mod tests {
     fn catalog(attributes: Vec<Attribute>, channels: Vec<Channel>) -> FeatureCatalog {
         FeatureCatalog::from(&FixtureType {
             name: "N".into(), manufacturer: "M".into(), mode: "Mode".into(), attributes, channels, relations: vec![],
+            can_have_children: true,
             subfixtures: vec![]
         })
     }

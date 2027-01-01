@@ -35,6 +35,20 @@ pub enum CliAction {
         fixture_name: String,
     },
 
+    /// Attaches a fixture to another one, for example to a truss. Replaces its previous parent.
+    FixtureAttach {
+        /// Name of the fixture to attach.
+        fixture_name: String,
+        /// Name of the fixture that should contain it.
+        parent_name: String,
+    },
+
+    /// Detaches a fixture from its parent.
+    FixtureDetach {
+        /// Name of the fixture to detach.
+        fixture_name: String,
+    },
+
     /// Sets an attribute of a fixture in the programmer of the user.
     FixtureSet {
         /// Name of the fixture or one of its subfixtures, for example `LedBar1.Pixel 5`.
@@ -167,6 +181,10 @@ impl Display for CliAction {
                 write!(f, "move {} {}", fixture_name, format_addresses(new_addresses)),
             CliAction::FixtureRemove { fixture_name } =>
                 write!(f, "remove {}", fixture_name),
+            CliAction::FixtureAttach { fixture_name, parent_name } =>
+                write!(f, "attach {} {}", fixture_name, parent_name),
+            CliAction::FixtureDetach { fixture_name } =>
+                write!(f, "detach {}", fixture_name),
             CliAction::FixtureSet { name, attribute, value } =>
                 write!(f, "set {} {} {}", name, attribute, value),
             CliAction::FixtureTake { name, scope } =>

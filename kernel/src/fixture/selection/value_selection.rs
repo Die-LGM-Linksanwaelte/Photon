@@ -203,6 +203,7 @@ mod tests {
                 pixel("Pixel 2"),
             ],
             relations: vec![],
+            can_have_children: true,
             subfixtures: vec![],
         }
     }

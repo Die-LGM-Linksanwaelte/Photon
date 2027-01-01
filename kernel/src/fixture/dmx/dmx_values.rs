@@ -228,6 +228,7 @@ mod tests {
     fn fixture_type(channels: Vec<Channel>) -> FixtureType {
         FixtureType {
             name: "N".into(), manufacturer: "M".into(), mode: "Mode".into(), attributes: vec![], channels, relations: vec![],
+            can_have_children: true,
             subfixtures: vec![]
         }
     }

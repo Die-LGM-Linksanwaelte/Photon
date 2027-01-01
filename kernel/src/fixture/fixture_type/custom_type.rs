@@ -21,6 +21,7 @@ impl TryFrom<&common::fixture::FixtureType> for FixtureType {
             // Every channel has its own attribute, so both have the same index
             channels: definition.channels.iter().enumerate().map(|(index, channel)| new_channel(channel, index)).collect(),
             relations: Vec::new(),
+            can_have_children: true,
             subfixtures: Vec::new(),
         })
     }

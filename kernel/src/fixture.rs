@@ -20,5 +20,6 @@ mod selection;
 pub use fixture_command::{FixtureSummary, ProgrammerEntry, TakenNotice, ValueState};
 pub use fixture_engine::{
     add_fixture, adopt_programmers, clear_programmer, clear_values, define_type, end_programmer, get_fixture_type, go_blind,
-    go_live, list_fixtures, list_programmer, move_fixture, remove_fixture, set_value, take_values, FixtureEngine
+    go_live, list_fixtures, list_programmer, move_fixture, remove_fixture, set_parent, set_value, take_values,
+    FixtureEngine
 };

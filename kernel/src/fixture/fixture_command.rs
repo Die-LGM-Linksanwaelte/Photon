@@ -15,6 +15,8 @@ pub(super) enum FixtureCommand {
     AddFixture { name: String, fixture_type: RequestedType, addresses: Vec<ChannelInUniverse>, reply_to: Reply },
     MoveFixture { name: String, addresses: Vec<ChannelInUniverse>, reply_to: Reply },
     RemoveFixture { name: String, reply_to: Reply },
+    /// Attaches a fixture to another one, or detaches it if there is no parent.
+    SetParent { name: String, parent: Option<String>, reply_to: Reply },
     /// Sets an attribute of a fixture in the programmer of the owner.
     SetValue {
         owner: User,
@@ -88,4 +90,6 @@ pub struct FixtureSummary {
     pub fixture_type: String,
     /// The start addresses of all DMX breaks
     pub addresses: Vec<ChannelInUniverse>,
+    /// The name of the fixture it is attached to
+    pub parent: Option<String>,
 }

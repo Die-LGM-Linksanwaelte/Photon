@@ -8,3 +8,5 @@ mod channel_routing;
 mod channel_scope;
 mod linked_values;
 mod value_selection;
+
+pub use channel_scope::ChannelScope;

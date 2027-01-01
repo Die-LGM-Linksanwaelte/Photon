@@ -5,7 +5,7 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::thread;
 use common::attribute_value::ValueInput;
 use common::dmx_plan::{DmxPlan, OutputUpdate};
-use common::feature_catalog::ChannelKey;
+use common::feature_catalog::{ChannelKey, FixturePart};
 use common::fixture::{ChannelInUniverse, FixtureError, FixtureTypeSource};
 use common::logging::LogLevel::Info;
 use common::r_debug_log;
@@ -14,7 +14,8 @@ use crate::fixture::fixture_command::{
 };
 use crate::fixture::fixture_type::FixtureType;
 use crate::fixture::patch::{Fixture, FixtureId, Patch};
-use crate::fixture::programmer::{ChannelValues, FixtureValues, Programmers};
+use crate::fixture::programmer::{without_duplicates, ChannelValues, FixtureValues, Programmers};
+use crate::fixture::selection::ChannelScope;
 use crate::gdtf::load_fixture_type;
 use crate::networking::{notify_taken, on_dmx_config_update, sessions, Sessions};
 use crate::user::User;
@@ -102,6 +103,9 @@ impl FixtureEngine {
             FixtureCommand::RemoveFixture { name, reply_to } => {
                 answer(reply_to, self.remove_fixture(&name), Change::Patch)
             }
+            FixtureCommand::SetParent { name, parent, reply_to } => {
+                answer(reply_to, self.patch.set_parent(&name, parent.as_deref()), Change::Nothing)
+            }
             FixtureCommand::SetValue { owner, fixture, attribute, value, reply_to } => {
                 let owner = self.programmers.resolve_owner(owner, sessions);
                 answer(reply_to, self.set_value(owner, &fixture, &attribute, &value, sessions), Change::Values)
@@ -145,7 +149,7 @@ impl FixtureEngine {
                 Change::Nothing
             }
             FixtureCommand::ListFixtures { reply_to } => {
-                let _ = reply_to.send(self.patch.fixtures().map(FixtureSummary::from).collect());
+                let _ = reply_to.send(self.patch.fixtures().map(|fixture| self.summary_of(fixture)).collect());
                 Change::Nothing
             }
         }
@@ -189,18 +193,36 @@ impl FixtureEngine {
         Ok(())
     }
 
+    /// Sets an attribute of a fixture, or of everything attached to it if it doesn't have the attribute itself.
     fn set_value(
         &mut self, owner: User, fixture: &str, attribute: &str, value: &ValueInput, sessions: &Sessions
     ) -> Result<ValueState, FixtureError> {
-        let (id, fixture, part) = self.patch.find_part(fixture)?;
+        let (id, _, part) = self.patch.find_part(fixture)?;
+        let targets = self.patch.find_targets(id, part, |fixture_type, part| {
+            fixture_type.find_attribute(part, attribute).is_ok()
+        });
+
+        let results = targets.into_iter().map(|target| self.set_value_of(owner, target, attribute, value, sessions));
+        let suppressed_by = any_successful(results.collect())?.concat();
+        Ok(if self.programmers.is_blind(owner, sessions) {
+            ValueState::Blind
+        } else {
+            without_duplicates(suppressed_by).into()
+        })
+    }
+
+    /// Returns the users who suppress the value.
+    fn set_value_of(
+        &mut self, owner: User, (id, part): (FixtureId, FixturePart), attribute: &str, value: &ValueInput, sessions: &Sessions
+    ) -> Result<Vec<User>, FixtureError> {
         let mut current = self.programmers.live_values_of(id);
         current.extend(self.own_values(owner, id));
-        let values = fixture.fixture_type.select_linked_values(part, attribute, value, &current)?;
+        let values = self.patch.type_of(id).select_linked_values(part, attribute, value, &current)?;
         let channels: Vec<ChannelKey> = values.iter().map(|(channel, _)| channel.clone()).collect();
 
         let suppressed_by = self.programmers.set(owner, id, values, sessions);
         self.remove_unavailable_values(owner, id, &channels);
-        Ok(if self.programmers.is_blind(owner, sessions) { ValueState::Blind } else { suppressed_by.into() })
+        Ok(suppressed_by)
     }
 
     fn own_values(&self, owner: User, fixture: FixtureId) -> ChannelValues {
@@ -239,17 +261,46 @@ impl FixtureEngine {
     fn take_values(
         &mut self, owner: User, fixture: &str, name: Option<&str>, sessions: &Sessions
     ) -> Result<(), FixtureError> {
-        let (id, fixture, part) = self.patch.find_part(fixture)?;
-        let scope = fixture.fixture_type.channel_scope(part, name)?;
+        let (_, found, part) = self.patch.find_part(fixture)?;
+        let fixture_name = found.name_of(part);
+        let scopes = self.find_scopes(fixture, name)?;
         self.check_not_blind(owner, sessions)?;
 
-        let channels = [scope.channels, scope.mode_masters].concat();
-        let lost_by = self.programmers.take(owner, id, &channels).ok_or(FixtureError::NothingToTake)?;
-        self.notices.extend(lost_by.into_iter().map(|to| TakenNotice {
-            to, by: owner, fixture: fixture.name_of(part), name: scope.name.clone()
+        let scope_name = scopes.first().and_then(|(_, scope)| scope.name.clone());
+        let results: Vec<_> = scopes.into_iter().filter_map(|(id, scope)| self.take_scope(owner, id, scope)).collect();
+        if results.is_empty() {
+            return Err(FixtureError::NothingToTake);
+        }
+
+        // A single message for everybody, even if they have lost channels of multiple fixtures
+        self.notices.extend(without_duplicates(results.concat()).into_iter().map(|to| TakenNotice {
+            to, by: owner, fixture: fixture_name.clone(), name: scope_name.clone()
         }));
-        self.remove_unavailable_values(owner, id, &[]);
         Ok(())
+    }
+
+    /// Returns the users who lost a channel, or `None` if there was nothing to take.
+    fn take_scope(&mut self, owner: User, id: FixtureId, scope: ChannelScope) -> Option<Vec<User>> {
+        let lost_by = self.programmers.take(owner, id, &[scope.channels, scope.mode_masters].concat())?;
+        self.remove_unavailable_values(owner, id, &[]);
+        Some(lost_by)
+    }
+
+    /// Finds the channels that are meant by an attribute or activation group. Without a name, these are all channels of the
+    /// fixture and everything attached to it.
+    fn find_scopes(&self, fixture: &str, name: Option<&str>) -> Result<Vec<(FixtureId, ChannelScope)>, FixtureError> {
+        let (id, _, part) = self.patch.find_part(fixture)?;
+        let targets = match name {
+            // Nothing can be attached to a subfixture
+            None if part == FixturePart::Whole => {
+                self.patch.with_children(id).into_iter().map(|id| (id, FixturePart::Whole)).collect()
+            }
+            _ => self.patch.find_targets(id, part, |fixture_type, part| fixture_type.channel_scope(part, name).is_ok()),
+        };
+
+        any_successful(targets.into_iter()
+            .map(|(id, part)| self.patch.type_of(id).channel_scope(part, name).map(|scope| (id, scope)))
+            .collect())
     }
 
     fn go_live(&mut self, owner: User, sessions: &Sessions) -> Result<ValueState, FixtureError> {
@@ -260,18 +311,21 @@ impl FixtureEngine {
     }
 
     fn clear_values(&mut self, owner: User, fixture: &str, name: Option<&str>) -> Result<(), FixtureError> {
-        let (id, fixture, part) = self.patch.find_part(fixture)?;
-        let scope = fixture.fixture_type.channel_scope(part, name)?;
+        for (id, scope) in self.find_scopes(fixture, name)? {
+            self.clear_scope(owner, id, scope);
+        }
+        Ok(())
+    }
 
+    fn clear_scope(&mut self, owner: User, id: FixtureId, scope: ChannelScope) {
         // Other values can still need the modes
         let mut remaining = self.own_values(owner, id);
         remaining.retain(|channel, _| !scope.channels.contains(channel) && !scope.mode_masters.contains(channel));
-        let required = fixture.fixture_type.required_mode_masters(&remaining);
+        let required = self.patch.type_of(id).required_mode_masters(&remaining);
         let unused = scope.mode_masters.into_iter().filter(|master| !required.contains(master));
 
         self.programmers.clear_channels(owner, id, &scope.channels.into_iter().chain(unused).collect::<Vec<_>>());
         self.remove_unavailable_values(owner, id, &[]);
-        Ok(())
     }
 
     fn adopt_programmers(&mut self, owner: User, name: Option<String>, sessions: &Sessions) -> Result<(), FixtureError> {
@@ -313,6 +367,15 @@ impl FixtureEngine {
             .collect()
     }
 
+    fn summary_of(&self, fixture: &Fixture) -> FixtureSummary {
+        FixtureSummary {
+            name: fixture.name.clone(),
+            fixture_type: fixture.fixture_type.to_string(),
+            addresses: fixture.start_addresses.values().copied().collect(),
+            parent: fixture.parent.and_then(|parent| self.patch.get(parent)).map(|parent| parent.name.clone()),
+        }
+    }
+
     /// Collects everything the interface needs. The plan is only included if it has changed.
     fn output_update(&mut self) -> OutputUpdate {
         let plan = self.patch.plan(&self.merged_values());
@@ -344,13 +407,21 @@ impl From<Vec<User>> for ValueState {
     }
 }
 
-impl From<&Fixture> for FixtureSummary {
-    fn from(fixture: &Fixture) -> Self {
-        Self {
-            name: fixture.name.clone(),
-            fixture_type: fixture.fixture_type.to_string(),
-            addresses: fixture.start_addresses.values().copied().collect(),
+/// Returns the successful results, or an error if there are none. Errors that list what is available are combined, so the
+/// user sees what is possible on any of the fixtures.
+fn any_successful<T>(results: Vec<Result<T, FixtureError>>) -> Result<Vec<T>, FixtureError> {
+    let mut successful = Vec::new();
+    let mut error: Option<FixtureError> = None;
+    for result in results {
+        match result {
+            Ok(result) => successful.push(result),
+            Err(other) => error = Some(error.map_or(other.clone(), |error| error.combine(other))),
         }
+    }
+
+    match error {
+        Some(error) if successful.is_empty() => Err(error),
+        _ => Ok(successful),
     }
 }
 
@@ -400,6 +471,7 @@ pub fn add_fixture(
         FixtureTypeSource::Gdtf { gdtf, mode } => {
             RequestedType::Loaded(Box::new(load_fixture_type(&gdtf, &mode).map_err(FixtureError::UnusableGdtf)?))
         }
+        FixtureTypeSource::Grouping => RequestedType::Loaded(Box::new(FixtureType::new_grouping())),
     };
 
     request(|reply_to| FixtureCommand::AddFixture { name, fixture_type, addresses, reply_to })
@@ -414,7 +486,21 @@ pub fn move_fixture(name: String, addresses: Vec<ChannelInUniverse>) -> Result<(
     request(|reply_to| FixtureCommand::MoveFixture { name, addresses, reply_to })
 }
 
-/// Removes a fixture, also from all programmers.
+/// Attaches a fixture to another one, or detaches it. Groupings can contain any number of other groupings.
+///
+/// # Arguments
+///
+/// * `name`   - The name of the fixture
+/// * `parent` - The name of the fixture it should be attached to, or `None` to detach it
+///
+/// # Errors
+///
+/// Returns an error if a fixture doesn't exist, the parent can't have children, or the fixture would contain itself.
+pub fn set_parent(name: String, parent: Option<String>) -> Result<(), FixtureError> {
+    request(|reply_to| FixtureCommand::SetParent { name, parent, reply_to })
+}
+
+/// Removes a fixture, also from all programmers. Everything that is attached to it stays, one level higher.
 ///
 /// # Errors
 ///
@@ -523,7 +609,6 @@ pub fn list_fixtures() -> Vec<FixtureSummary> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use common::feature_catalog::FixturePart;
     use common::fixture::ChannelDefinition;
     use common::networking::messages::UserRole;
     use common::physical_unit::PhysicalUnit;
@@ -722,6 +807,7 @@ mod tests {
                 channel("Mode", 2, vec![function("IndexMode", 3, 0..=127, None), function("RotateMode", 3, 128..=255, None)]),
             ],
             relations: vec![],
+            can_have_children: true,
             subfixtures: vec![],
         };
 
@@ -857,5 +943,61 @@ mod tests {
         assert_eq!(error("P.Pixel 3"), "\"P\" has no subfixture \"Pixel 3\". Available: Pixel 1, Pixel 2");
         assert_eq!(error("G.Pixel 1"), "\"G\" has no subfixtures");
         assert_eq!(error("X.Pixel 1"), "There is no fixture named \"X\"");
+    }
+
+    /// The pixels P and the spot G on "truss", which is a part of "house"
+    fn engine_with_groupings() -> FixtureEngine {
+        let mut engine = engine_with_pixels();
+        for name in ["truss", "house"] {
+            let fixture_type = RequestedType::Loaded(Box::new(FixtureType::new_grouping()));
+            engine.add_fixture(name.into(), fixture_type, &[]).unwrap();
+        }
+        for (name, parent) in [("P", "truss"), ("G", "truss"), ("truss", "house")] {
+            engine.patch.set_parent(name, Some(parent)).unwrap();
+        }
+        engine
+    }
+
+    #[test]
+    fn groupings_change_everything_inside() {
+        let mut engine = engine_with_groupings();
+        engine.set_value(ANNA, "house", "Prism", &Percent(50.0), &both()).unwrap();
+        let mut fixtures: Vec<_> = engine.list_programmer(ANNA).into_iter().map(|entry| entry.fixture).collect();
+        fixtures.sort();
+        // Including the mode of both fixtures
+        assert_eq!(fixtures, ["G", "G", "P", "P.Pixel 1", "P.Pixel 2"]);
+
+        engine.clear_values(ANNA, "truss", Some("Prism")).unwrap();
+        assert!(engine.list_programmer(ANNA).is_empty());
+        // Only one of them has it
+        engine.set_value(ANNA, "house", "Index", &Percent(50.0), &both()).unwrap();
+        assert!(engine.list_programmer(ANNA).iter().all(|entry| entry.fixture == "G"));
+        engine.clear_values(ANNA, "house", None).unwrap();
+        assert!(engine.list_programmer(ANNA).is_empty());
+    }
+
+    #[test]
+    fn taken_groupings_cause_a_single_message() {
+        let mut engine = engine_with_groupings();
+        engine.set_value(ANNA, "house", "Prism", &Percent(50.0), &both()).unwrap();
+        let state = engine.set_value(BEN, "house", "Prism", &Percent(70.0), &both()).unwrap();
+        assert_eq!(state, ValueState::SuppressedBy(vec![ANNA]));
+
+        engine.take_values(BEN, "house", None, &both()).unwrap();
+        assert_eq!(engine.notices, [TakenNotice { to: ANNA, by: BEN, fixture: "house".into(), name: None }]);
+        assert!(engine.list_programmer(BEN).iter().all(|entry| entry.state == ValueState::Live));
+        assert_eq!(engine.take_values(BEN, "house", None, &both()), Err(FixtureError::NothingToTake));
+    }
+
+    #[test]
+    fn errors_of_groupings_contain_everything_that_is_available() {
+        let mut engine = engine_with_groupings();
+        let mut error = |fixture, attribute| {
+            engine.set_value(ANNA, fixture, attribute, &Percent(50.0), &both()).unwrap_err().to_string()
+        };
+
+        assert_eq!(error("house", "Zoom"), "There is no attribute \"Zoom\". Available: Index, Rotate, Prism, Mode");
+        // Only the spot next to the pixels has an index
+        assert_eq!(error("P", "Index"), "There is no attribute \"Index\". Available: Prism, Mode");
     }
 }

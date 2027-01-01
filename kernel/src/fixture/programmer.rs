@@ -315,7 +315,7 @@ fn remove_value(values: &mut FixtureValues, fixture: FixtureId, channel: &Channe
     values.get_mut(&fixture)?.remove(channel)
 }
 
-fn without_duplicates(owners: Vec<User>) -> Vec<User> {
+pub fn without_duplicates(owners: Vec<User>) -> Vec<User> {
     let mut unique = Vec::new();
     for owner in owners {
         if !unique.contains(&owner) {

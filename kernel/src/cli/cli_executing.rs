@@ -50,6 +50,15 @@ pub(super) fn execute_cli_action(user: User, cli_action: &CliAction) -> (LogLeve
             describe_result(fixture::remove_fixture(fixture_name.clone()), format!("{fixture_name} removed successfully"))
         },
 
+        CliAction::FixtureAttach { fixture_name, parent_name } => {
+            let result = fixture::set_parent(fixture_name.clone(), Some(parent_name.clone()));
+            describe_result(result, format!("{fixture_name} attached to {parent_name}"))
+        },
+
+        CliAction::FixtureDetach { fixture_name } => {
+            describe_result(fixture::set_parent(fixture_name.clone(), None), format!("{fixture_name} detached"))
+        },
+
         CliAction::FixtureSet { name, attribute, value } => {
             let result = fixture::set_value(user, name.clone(), attribute.clone(), value.clone());
             describe_values(result, format!("{attribute} of {name} set to {value}"))
@@ -300,6 +309,12 @@ pub(crate) fn execute_implicit_cli_action(user: User, cli_action: &CliAction) ->
 
         CliAction::FixtureRemove { fixture_name } => respond(fixture::remove_fixture(fixture_name.clone())),
 
+        CliAction::FixtureAttach { fixture_name, parent_name } => {
+            respond(fixture::set_parent(fixture_name.clone(), Some(parent_name.clone())))
+        }
+
+        CliAction::FixtureDetach { fixture_name } => respond(fixture::set_parent(fixture_name.clone(), None)),
+
         CliAction::FixtureSet { name, attribute, value } => {
             respond_values(fixture::set_value(user, name.clone(), attribute.clone(), value.clone()))
         }
@@ -447,52 +462,33 @@ fn list_gdtfs() -> (LogLevel, String) {
 /// so numeric portions are compared by value (for example, `2` precedes `19`).
 /// Each column is sized to fit its widest value or header.
 fn format_fixture_table(fixtures: &[FixtureSummary]) -> String {
-    let mut rows: Vec<(String, String, String)> = fixtures
-        .iter()
-        .map(|fixture| (fixture.fixture_type.clone(), fixture.name.clone(), format_addresses(&fixture.addresses)))
-        .collect();
-
-    rows.sort_by(|left, right| {
-        left.0
-            .cmp(&right.0)
-            .then_with(|| natural_cmp(&left.1, &right.1))
+    let mut fixtures: Vec<&FixtureSummary> = fixtures.iter().collect();
+    fixtures.sort_by(|left, right| {
+        left.fixture_type.cmp(&right.fixture_type).then_with(|| natural_cmp(&left.name, &right.name))
     });
 
-    let type_width = rows
-        .iter()
-        .map(|row| row.0.chars().count())
-        .max()
-        .unwrap_or(0)
-        .max("Type".len());
-    let name_width = rows
-        .iter()
-        .map(|row| row.1.chars().count())
-        .max()
-        .unwrap_or(0)
-        .max("Name".len());
-    let address_width = rows
-        .iter()
-        .map(|row| row.2.chars().count())
-        .max()
-        .unwrap_or(0)
-        .max("Address".len());
+    let header = ["Type", "Name", "Address", "Attached to"].map(String::from);
+    let rows: Vec<[String; 4]> = std::iter::once(header).chain(fixtures.into_iter().map(|fixture| [
+        fixture.fixture_type.clone(),
+        fixture.name.clone(),
+        format_addresses(&fixture.addresses),
+        fixture.parent.clone().unwrap_or_default(),
+    ])).collect();
+    let widths: [usize; 4] = std::array::from_fn(|column| {
+        rows.iter().map(|row| row[column].chars().count()).max().unwrap_or(0)
+    });
 
-    let mut table = format!(
-        "{:<type_width$} | {:<name_width$} | {:<address_width$}\n",
-        "Type", "Name", "Address"
-    );
-    table.push_str(&format!(
-        "{:-<type_width$} | {:-<name_width$} | {:-<address_width$}",
-        "", "", ""
-    ));
+    let mut lines: Vec<String> = rows.iter().map(|row| format_table_row(row, &widths, ' ')).collect();
+    lines.insert(1, format_table_row(&Default::default(), &widths, '-'));
+    lines.join("\n")
+}
 
-    for (fixture_type, name, address) in rows {
-        table.push_str(&format!(
-            "\n{fixture_type:<type_width$} | {name:<name_width$} | {address:<address_width$}"
-        ));
-    }
-
-    table
+/// Fills every cell up to the width of its column.
+fn format_table_row(cells: &[String; 4], widths: &[usize; 4], fill: char) -> String {
+    let cells: Vec<String> = cells.iter().zip(widths)
+        .map(|(cell, width)| cell.chars().chain(std::iter::repeat(fill)).take(*width).collect())
+        .collect();
+    cells.join(" | ")
 }
 
 /// Compares strings in natural order, treating consecutive ASCII digits as numbers.

@@ -32,6 +32,8 @@ pub struct FixtureType {
     /// All channels the device really has, so every pixel has its own ones.
     pub channels: Vec<Channel>,
     pub relations: Vec<Relation>,
+    /// Whether other fixtures can be attached to the device.
+    pub can_have_children: bool,
     /// See [`assign_subfixtures`]. Empty if no attribute exists multiple times.
     pub subfixtures: Vec<Subfixture>,
 }
@@ -136,6 +138,20 @@ impl Display for FixtureType {
 }
 
 impl FixtureType {
+    /// The type of fixtures that only contain other fixtures, for example a truss.
+    pub fn new_grouping() -> Self {
+        Self {
+            name: "Grouping".to_string(),
+            manufacturer: String::new(),
+            mode: String::new(),
+            attributes: Vec::new(),
+            channels: Vec::new(),
+            relations: Vec::new(),
+            can_have_children: true,
+            subfixtures: Vec::new(),
+        }
+    }
+
     /// Returns the index of a channel.
     pub fn find_channel(&self, key: &ChannelKey) -> Option<usize> {
         self.channels.iter()

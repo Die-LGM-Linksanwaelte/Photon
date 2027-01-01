@@ -39,6 +39,7 @@ pub fn translate_mode(gdtf: &GdtfFixtureType, mode_name: &str) -> Result<PhotonF
         relations: translator.translate_relations(mode, &channels)?,
         attributes: translator.attributes,
         channels,
+        can_have_children: gdtf.can_have_children,
         subfixtures,
     })
 }

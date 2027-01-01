@@ -30,6 +30,8 @@ pub enum FixtureTypeSource {
         gdtf: String,
         mode: String,
     },
+    /// A fixture without channels that only contains other fixtures, for example a truss.
+    Grouping,
 }
 
 impl Display for FixtureTypeSource {
@@ -37,6 +39,7 @@ impl Display for FixtureTypeSource {
         match self {
             FixtureTypeSource::Custom(name) => write!(f, "\"{name}\""),
             FixtureTypeSource::Gdtf { gdtf, mode } => write!(f, "\"{gdtf}\" \"{mode}\""),
+            FixtureTypeSource::Grouping => f.write_str("grouping"),
         }
     }
 }

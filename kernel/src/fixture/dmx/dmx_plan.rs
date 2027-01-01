@@ -118,6 +118,7 @@ mod tests {
                 channel("Fan", 2, vec![0], vec![function("Fan", 0..=255, 3)]),
             ],
             relations: vec![relation(RelationKind::Multiply, 0), relation(RelationKind::Override, 1)],
+            can_have_children: true,
             subfixtures: vec![],
         }
     }

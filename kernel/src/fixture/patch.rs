@@ -1,3 +1,5 @@
+mod fixture_tree;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, LazyLock};
@@ -24,6 +26,8 @@ pub struct Fixture {
     pub fixture_type: Arc<FixtureType>,
     /// The start address of each DMX break.
     pub start_addresses: BTreeMap<u32, ChannelInUniverse>,
+    /// The fixture it is attached to, for example a truss. See [`Patch::set_parent`].
+    pub parent: Option<FixtureId>,
 }
 
 /// All fixtures and their addresses.
@@ -47,7 +51,7 @@ impl Fixture {
             return Err(FixtureError::InvalidFixtureName(name));
         }
 
-        let mut fixture = Self { name, fixture_type, start_addresses: BTreeMap::new() };
+        let mut fixture = Self { name, fixture_type, start_addresses: BTreeMap::new(), parent: None };
         fixture.set_addresses(addresses)?;
 
         Ok(fixture)
@@ -132,6 +136,11 @@ impl Patch {
         self.fixtures.get(&id)
     }
 
+    /// Returns the type of an existing fixture.
+    pub fn type_of(&self, id: FixtureId) -> &FixtureType {
+        &self.fixtures[&id].fixture_type
+    }
+
     /// Finds a fixture or one of its subfixtures, for example `LedBar1` or `LedBar1.Pixel 5`.
     ///
     /// # Errors
@@ -182,11 +191,14 @@ impl Patch {
         self.insert(id, fixture)
     }
 
+    /// Everything that is attached to the fixture stays, and is attached to its parent instead.
+    ///
     /// # Errors
     ///
     /// * [`UnknownFixture`](FixtureError::UnknownFixture) – if there is no fixture with this name
     pub fn remove(&mut self, name: &str) -> Result<FixtureId, FixtureError> {
         let (id, _) = self.find(name)?;
+        self.release_children(id);
         self.fixtures.remove(&id);
 
         Ok(id)

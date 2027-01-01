@@ -173,6 +173,7 @@ mod tests {
                 channel("Mode", 3, Some(4)), channel("MainMode", 4, None),
             ],
             relations: vec![],
+            can_have_children: true,
             subfixtures: vec![],
         };
         let scope = head.channel_scope(FixturePart::Whole, name)?;

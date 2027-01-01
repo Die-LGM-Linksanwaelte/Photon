@@ -5,8 +5,8 @@ use common::fixture::{
 };
 use common::logging::LogLevel;
 use common::logging::LogLevel::*;
-use common::networking::messages::SessionID;
 use crate::cli::cli_executing::execute_cli_action;
+use crate::user::User;
 
 /// A part of a command. Quoted parts can contain spaces.
 #[derive(Debug, PartialEq)]
@@ -19,11 +19,11 @@ struct Word {
 ///
 /// # Arguments
 ///
-/// * `session` - The session of the client, or `None` if the command comes from the kernel console
+/// * `user`    - Who has entered the command
 /// * `command` - The raw command string entered by the user
-pub fn run_command(session: Option<SessionID>, command: String) -> (LogLevel, String) {
+pub fn run_command(user: User, command: String) -> (LogLevel, String) {
     match parse_cli_string(&command) {
-        Ok(command) => execute_cli_action(session, &command),
+        Ok(command) => execute_cli_action(user, &command),
         Err(e) => (UserError, e)
     }
 }
@@ -80,8 +80,26 @@ fn parse_cli_string(command: &str) -> Result<CliAction, String> {
         ["set", ..] => Err("Error: \"set\" needs a fixture, an attribute, and a value as arguments. Names with spaces \
             need quotes.".to_string()),
 
+        ["take", name] => Ok(CliAction::FixtureTake { name: name.to_string(), scope: None }),
+        ["take", name, scope] => Ok(CliAction::FixtureTake { name: name.to_string(), scope: Some(scope.to_string()) }),
+        ["take", ..] => Err("Error: \"take\" needs a fixture, and optionally an attribute or activation group as \
+            arguments. Names with spaces need quotes.".to_string()),
+
         ["clear"] => Ok(CliAction::ProgrammerClear),
-        ["clear", ..] => Err("Error: \"clear\" has no arguments".to_string()),
+        ["clear", name] => Ok(CliAction::FixtureClear { name: name.to_string(), scope: None }),
+        ["clear", name, scope] => Ok(CliAction::FixtureClear { name: name.to_string(), scope: Some(scope.to_string()) }),
+        ["clear", ..] => Err("Error: \"clear\" needs nothing, a fixture, or a fixture and an attribute or activation group \
+            as arguments. Names with spaces need quotes.".to_string()),
+
+        ["blind"] => Ok(CliAction::ProgrammerBlind),
+        ["live"] => Ok(CliAction::ProgrammerLive),
+        ["adopt"] => Ok(CliAction::ProgrammerAdopt { user_name: None }),
+        ["adopt", user_name] => Ok(CliAction::ProgrammerAdopt { user_name: Some(user_name.to_string()) }),
+        ["adopt", ..] => Err("Error: \"adopt\" accepts at most one user name. Names with spaces need quotes.".to_string()),
+        ["programmer"] => Ok(CliAction::ProgrammerList),
+        [command @ ("blind" | "live" | "programmer"), ..] => {
+            Err(format!("Error: \"{command}\" has no arguments"))
+        }
 
         ["type", name] => Ok(CliAction::FixtureGetType { fixture_name: name.to_string() }),
         ["type", ..] => Err("Error: \"type\" needs a fixture as argument".to_string()),
@@ -330,5 +348,19 @@ mod tests {
         assert_eq!(parse("import gdtf \"/a b.gdtf\""), expected);
         assert_error("import mvr a", "can't be imported");
         assert_error("import gdtf", "needs a type");
+    }
+
+    #[test]
+    fn channels_can_be_taken_and_cleared_with_or_without_a_scope() {
+        let parse = |command| parse_cli_string(command).unwrap().to_string();
+
+        assert_eq!(parse("take A"), "take A");
+        assert_eq!(parse("take A PanTilt"), "take A PanTilt");
+        for command in ["clear", "clear A", "clear A Pan", "adopt", "adopt Anna"] {
+            assert_eq!(parse(command), command);
+        }
+        assert_error("adopt Default User", "need quotes");
+        assert_error("take", "needs a fixture");
+        assert_error("blind A", "no arguments");
     }
 }

@@ -44,7 +44,7 @@ impl FixtureType {
     }
 
     /// Prefers exact names, because GDTFs can contain names that only differ in upper and lower case.
-    fn find_attribute(&self, name: &str) -> Result<usize, FixtureError> {
+    pub fn find_attribute(&self, name: &str) -> Result<usize, FixtureError> {
         let position = |matches: &dyn Fn(&str, &str) -> bool| {
             self.attributes.iter().position(|attribute| matches(&attribute.name, &attribute.pretty_name))
         };

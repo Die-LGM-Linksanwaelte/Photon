@@ -7,14 +7,16 @@ use common::attribute_value::ValueInput;
 use common::dmx_plan::{DmxPlan, OutputUpdate};
 use common::fixture::{ChannelInUniverse, FixtureError, FixtureTypeSource};
 use common::logging::LogLevel::Info;
-use common::networking::messages::SessionID;
 use common::r_debug_log;
-use crate::fixture::fixture_command::{FixtureCommand, FixtureSummary, RequestedType};
+use crate::fixture::fixture_command::{
+    FixtureCommand, FixtureSummary, ProgrammerEntry, RequestedType, TakenNotice, ValueState
+};
 use crate::fixture::fixture_type::FixtureType;
 use crate::fixture::patch::{Fixture, Patch};
-use crate::fixture::programmer::{FixtureValues, ProgrammerOwner, Programmers};
+use crate::fixture::programmer::{FixtureValues, Programmers};
 use crate::gdtf::load_fixture_type;
-use crate::networking::{on_dmx_config_update, single_session};
+use crate::networking::{notify_taken, on_dmx_config_update, sessions, Sessions};
+use crate::user::User;
 
 /// Owns all fixtures and programmers. It runs in its own thread, so all changes happen one after another.
 #[derive(Default)]
@@ -25,6 +27,8 @@ pub struct FixtureEngine {
     programmers: Programmers,
     /// The plan that the interface already has
     sent_plan: DmxPlan,
+    /// Not sent yet
+    notices: Vec<TakenNotice>,
 }
 
 /// What has to be updated after a command
@@ -59,7 +63,11 @@ impl FixtureEngine {
     /// Handles all commands and informs the clients and the interface about changes.
     fn run(mut self, commands: Receiver<FixtureCommand>, interface: Sender<OutputUpdate>) {
         while let Ok(command) = commands.recv() {
-            let change = self.handle(command, single_session());
+            let change = self.handle(command, &sessions());
+
+            for notice in self.notices.drain(..) {
+                notify_taken(notice);
+            }
 
             if change == Change::Patch {
                 on_dmx_config_update(self.patch.dmx_config());
@@ -72,9 +80,9 @@ impl FixtureEngine {
 
     /// # Arguments
     ///
-    /// * `command`        - The command to execute, which also gets its answer
-    /// * `single_session` - The session of the client if exactly one is connected, see [`Programmers::resolve_owner`]
-    fn handle(&mut self, command: FixtureCommand, single_session: Option<SessionID>) -> Change {
+    /// * `command`  - The command to execute, which also gets its answer
+    /// * `sessions` - All sessions, also those without a connection
+    fn handle(&mut self, command: FixtureCommand, sessions: &Sessions) -> Change {
         // Nobody is interested in the answer anymore if it can't be sent
         match command {
             FixtureCommand::DefineType { definition, reply_to } => {
@@ -91,13 +99,42 @@ impl FixtureEngine {
                 answer(reply_to, self.remove_fixture(&name), Change::Patch)
             }
             FixtureCommand::SetValue { owner, fixture, attribute, value, reply_to } => {
-                let owner = self.programmers.resolve_owner(owner, single_session);
-                answer(reply_to, self.set_value(owner, &fixture, &attribute, &value), Change::Values)
+                let owner = self.programmers.resolve_owner(owner, sessions);
+                answer(reply_to, self.set_value(owner, &fixture, &attribute, &value, sessions), Change::Values)
+            }
+            FixtureCommand::TakeValues { owner, fixture, name, reply_to } => {
+                let owner = self.programmers.resolve_owner(owner, sessions);
+                answer(reply_to, self.take_values(owner, &fixture, name.as_deref(), sessions), Change::Values)
+            }
+            FixtureCommand::ClearValues { owner, fixture, name, reply_to } => {
+                let owner = self.programmers.resolve_owner(owner, sessions);
+                answer(reply_to, self.clear_values(owner, &fixture, name.as_deref()), Change::Values)
             }
             FixtureCommand::ClearProgrammer { owner, reply_to } => {
-                let owner = self.programmers.resolve_owner(owner, single_session);
-                self.programmers.clear(&owner);
+                let owner = self.programmers.resolve_owner(owner, sessions);
+                self.programmers.clear(owner);
                 answer(reply_to, Ok(()), Change::Values)
+            }
+            FixtureCommand::EndProgrammer { owner, reply_to } => {
+                self.programmers.remove(owner);
+                answer(reply_to, Ok(()), Change::Values)
+            }
+            FixtureCommand::GoBlind { owner, reply_to } => {
+                let owner = self.programmers.resolve_owner(owner, sessions);
+                answer(reply_to, Ok(self.programmers.go_blind(owner)), Change::Values)
+            }
+            FixtureCommand::GoLive { owner, reply_to } => {
+                let owner = self.programmers.resolve_owner(owner, sessions);
+                answer(reply_to, self.go_live(owner, sessions), Change::Values)
+            }
+            FixtureCommand::AdoptProgrammers { owner, name, reply_to } => {
+                let owner = self.programmers.resolve_owner(owner, sessions);
+                answer(reply_to, self.adopt_programmers(owner, name, sessions), Change::Values)
+            }
+            FixtureCommand::ListProgrammer { owner, reply_to } => {
+                let owner = self.programmers.resolve_owner(owner, sessions);
+                let _ = reply_to.send(self.list_programmer(owner));
+                Change::Nothing
             }
             FixtureCommand::GetTypeName { fixture, reply_to } => {
                 let _ = reply_to.send(self.patch.find(&fixture).map(|(_, fixture)| fixture.fixture_type.to_string()));
@@ -149,16 +186,79 @@ impl FixtureEngine {
     }
 
     fn set_value(
-        &mut self, owner: ProgrammerOwner, fixture: &str, attribute: &str, value: &ValueInput
+        &mut self, owner: User, fixture: &str, attribute: &str, value: &ValueInput, sessions: &Sessions
+    ) -> Result<ValueState, FixtureError> {
+        let (id, fixture) = self.patch.find(fixture)?;
+        let current = self.programmers.get(owner).map(|programmer| programmer.values_of(id)).unwrap_or_default();
+        let values = fixture.fixture_type.select_values(attribute, value, &current)?;
+
+        let suppressed_by = self.programmers.set(owner, id, values, sessions);
+        Ok(if self.programmers.is_blind(owner, sessions) { ValueState::Blind } else { suppressed_by.into() })
+    }
+
+    fn take_values(
+        &mut self, owner: User, fixture: &str, name: Option<&str>, sessions: &Sessions
     ) -> Result<(), FixtureError> {
         let (id, fixture) = self.patch.find(fixture)?;
-        let programmer = self.programmers.change(owner);
-        let no_values = HashMap::new();
-        let values = fixture.fixture_type
-            .select_values(attribute, value, programmer.get(&id).unwrap_or(&no_values))?;
+        let scope = fixture.fixture_type.channel_scope(name)?;
+        self.check_not_blind(owner, sessions)?;
 
-        programmer.entry(id).or_default().extend(values);
+        let lost_by = self.programmers.take(owner, id, &scope.channels).ok_or(FixtureError::NothingToTake)?;
+        self.notices.extend(lost_by.into_iter().map(|to| TakenNotice {
+            to, by: owner, fixture: fixture.name.clone(), name: scope.name.clone()
+        }));
         Ok(())
+    }
+
+    fn go_live(&mut self, owner: User, sessions: &Sessions) -> Result<ValueState, FixtureError> {
+        if owner.is_always_blind(sessions) {
+            return Err(FixtureError::RoleIsBlind);
+        }
+        Ok(self.programmers.go_live(owner, sessions).into())
+    }
+
+    fn clear_values(&mut self, owner: User, fixture: &str, name: Option<&str>) -> Result<(), FixtureError> {
+        let (id, fixture) = self.patch.find(fixture)?;
+        let scope = fixture.fixture_type.channel_scope(name)?;
+
+        self.programmers.clear_channels(owner, id, &scope.channels);
+        Ok(())
+    }
+
+    fn adopt_programmers(&mut self, owner: User, name: Option<String>, sessions: &Sessions) -> Result<(), FixtureError> {
+        self.check_not_blind(owner, sessions)?;
+        let has_values = self.programmers.adopt(owner, name.as_deref(), sessions);
+        if has_values { Ok(()) } else { Err(FixtureError::NothingToAdopt(name)) }
+    }
+
+    fn check_not_blind(&self, owner: User, sessions: &Sessions) -> Result<(), FixtureError> {
+        if owner.is_always_blind(sessions) {
+            Err(FixtureError::RoleIsBlind)
+        } else if self.programmers.is_blind(owner, sessions) {
+            Err(FixtureError::ProgrammerIsBlind)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn list_programmer(&self, owner: User) -> Vec<ProgrammerEntry> {
+        let Some(programmer) = self.programmers.get(owner) else { return Vec::new() };
+
+        programmer.iter()
+            .filter_map(|(id, channel, value, is_suppressed)| Some(ProgrammerEntry {
+                fixture: self.patch.get(id)?.name.clone(),
+                geometry: channel.geometry_path.join("."),
+                function: value.function.name.clone(),
+                value: value.value.to_string(),
+                state: if programmer.live().is_none() {
+                    ValueState::Blind
+                } else if is_suppressed {
+                    ValueState::SuppressedBy(self.programmers.live_owner(id, channel).into_iter().collect())
+                } else {
+                    ValueState::Live
+                },
+            }))
+            .collect()
     }
 
     /// Collects everything the interface needs. The plan is only included if it has changed.
@@ -169,19 +269,26 @@ impl FixtureEngine {
             plan
         });
 
-        OutputUpdate { plan, layers: self.programmers.iter().map(|values| self.patch.plan_values(values)).collect() }
+        OutputUpdate { plan, layers: self.programmers.live_values().map(|values| self.patch.plan_values(values)).collect() }
     }
 
-    /// The values that are used if multiple programmers contain the same channel
+    /// The live values of all programmers. Every channel is only live in one of them.
     fn merged_values(&self) -> FixtureValues {
         let mut merged = FixtureValues::new();
 
-        for (fixture, values) in self.programmers.iter().flatten() {
+        for (fixture, values) in self.programmers.live_values().flatten() {
             let values = values.iter().map(|(channel, value)| (channel.clone(), value.clone()));
             merged.entry(*fixture).or_default().extend(values);
         }
 
         merged
+    }
+}
+
+/// The state of new values, depending on the users who have their channels live
+impl From<Vec<User>> for ValueState {
+    fn from(suppressed_by: Vec<User>) -> Self {
+        if suppressed_by.is_empty() { Self::Live } else { Self::SuppressedBy(suppressed_by) }
     }
 }
 
@@ -196,7 +303,7 @@ impl From<&Fixture> for FixtureSummary {
 }
 
 /// Sends the result and returns the given change if the command was successful.
-fn answer(reply_to: Sender<Result<(), FixtureError>>, result: Result<(), FixtureError>, change: Change) -> Change {
+fn answer<T>(reply_to: Sender<Result<T, FixtureError>>, result: Result<T, FixtureError>, change: Change) -> Change {
     let change = if result.is_ok() { change } else { Change::Nothing };
     let _ = reply_to.send(result);
     change
@@ -264,19 +371,86 @@ pub fn remove_fixture(name: String) -> Result<(), FixtureError> {
     request(|reply_to| FixtureCommand::RemoveFixture { name, reply_to })
 }
 
-/// Sets an attribute of a fixture in the programmer of the owner.
+/// Sets an attribute of a fixture in the programmer of the owner. The value is suppressed if another user has the channel
+/// live.
 ///
 /// # Errors
 ///
 /// Returns an error if the fixture, the attribute or the value doesn't exist.
 pub fn set_value(
-    owner: ProgrammerOwner, fixture: String, attribute: String, value: ValueInput
-) -> Result<(), FixtureError> {
+    owner: User, fixture: String, attribute: String, value: ValueInput
+) -> Result<ValueState, FixtureError> {
     request(|reply_to| FixtureCommand::SetValue { owner, fixture, attribute, value, reply_to })
 }
 
+/// Makes channels live, even if another user has them live. That user gets a message, and their values are
+/// suppressed.
+///
+/// # Arguments
+///
+/// * `owner`   - Who wants to have the channels
+/// * `fixture` - The name of the fixture
+/// * `name`    - An attribute or activation group, or `None` for the whole fixture
+///
+/// # Errors
+///
+/// Returns an error if the fixture or attribute doesn't exist, the owner works blind, or there is nothing to take.
+pub fn take_values(owner: User, fixture: String, name: Option<String>) -> Result<(), FixtureError> {
+    request(|reply_to| FixtureCommand::TakeValues { owner, fixture, name, reply_to })
+}
+
+/// Disconnects the programmer of the owner from the output, including new values.
+///
+/// Returns the number of values that were live before.
+pub fn go_blind(owner: User) -> Result<usize, FixtureError> {
+    request(|reply_to| FixtureCommand::GoBlind { owner, reply_to })
+}
+
+/// Connects the programmer of the owner to the output. Values are suppressed if another user has the channel live.
+///
+/// # Errors
+///
+/// * [`RoleIsBlind`](FixtureError::RoleIsBlind) – if the owner must not change the output
+pub fn go_live(owner: User) -> Result<ValueState, FixtureError> {
+    request(|reply_to| FixtureCommand::GoLive { owner, reply_to })
+}
+
+/// Moves the values of disconnected users to the programmer of the owner. Without a name, it adopts the values of all of them.
+///
+/// # Errors
+///
+/// Returns an error if the owner works blind, or there are no such values.
+pub fn adopt_programmers(owner: User, name: Option<String>) -> Result<(), FixtureError> {
+    request(|reply_to| FixtureCommand::AdoptProgrammers { owner, name, reply_to })
+}
+
+/// Removes the programmer of a session that has ended. Must not be called while the session list is locked.
+pub fn end_programmer(owner: User) -> Result<(), FixtureError> {
+    request(|reply_to| FixtureCommand::EndProgrammer { owner, reply_to })
+}
+
+/// Returns all values in the programmer of the owner.
+pub fn list_programmer(owner: User) -> Vec<ProgrammerEntry> {
+    request(|reply_to| FixtureCommand::ListProgrammer { owner, reply_to })
+}
+
+/// Removes the values of a fixture from the programmer of the owner.
+///
+/// # Arguments
+///
+/// * `owner`   - Whose values should be removed
+/// * `fixture` - The name of the fixture
+/// * `name`    - An attribute or activation group, or `None` for the whole fixture
+///
+/// # Errors
+///
+/// Returns an error if the fixture or attribute doesn't exist.
+pub fn clear_values(owner: User, fixture: String, name: Option<String>) -> Result<(), FixtureError> {
+    request(|reply_to| FixtureCommand::ClearValues { owner, fixture, name, reply_to })
+}
+
 /// Removes all values from the programmer of the owner.
-pub fn clear_programmer(owner: ProgrammerOwner) -> Result<(), FixtureError> {
+pub fn clear_programmer(owner: User) -> Result<(), FixtureError> {
     request(|reply_to| FixtureCommand::ClearProgrammer { owner, reply_to })
 }
 
@@ -298,10 +472,16 @@ pub fn list_fixtures() -> Vec<FixtureSummary> {
 mod tests {
     use super::*;
     use common::fixture::ChannelDefinition;
+    use common::networking::messages::UserRole;
+    use crate::networking::ClientSession;
     use ValueInput::Percent;
 
-    const ANNA: ProgrammerOwner = ProgrammerOwner::Session(1);
-    const BEN: ProgrammerOwner = ProgrammerOwner::Session(2);
+    const ANNA: User = User::Session(1);
+    const BEN: User = User::Session(2);
+
+    fn both() -> Sessions {
+        [1, 2].map(|token| (token, ClientSession::new_test("Name", UserRole::Programmer, true))).into()
+    }
 
     /// Two fixtures with Pan and Dimmer at 0.0 and 0.2
     fn engine() -> FixtureEngine {
@@ -317,13 +497,15 @@ mod tests {
         engine
     }
 
-    /// The values of each layer by channel index
+    /// The values of each layer by channel index, without empty layers
     fn layers(update: &OutputUpdate) -> Vec<Vec<(usize, u32)>> {
-        update.layers.iter().map(|layer| {
+        let mut layers: Vec<Vec<_>> = update.layers.iter().map(|layer| {
             let mut values: Vec<_> = layer.iter().map(|(channel, value)| (*channel, value.value)).collect();
             values.sort();
             values
-        }).collect()
+        }).filter(|layer: &Vec<_>| !layer.is_empty()).collect();
+        layers.sort();
+        layers
     }
 
     #[test]
@@ -331,19 +513,19 @@ mod tests {
         let mut engine = engine();
         assert_eq!(engine.output_update().plan.unwrap().channels.len(), 4);
 
-        engine.set_value(ANNA, "B", "dimmer", &Percent(100.0)).unwrap();
-        engine.set_value(BEN, "A", "Pan", &Percent(0.0)).unwrap();
+        engine.set_value(ANNA, "B", "dimmer", &Percent(100.0), &both()).unwrap();
+        engine.set_value(BEN, "A", "Pan", &Percent(0.0), &both()).unwrap();
         let update = engine.output_update();
 
         assert_eq!(update.plan, None);
-        assert_eq!(layers(&update), [vec![(3, 255)], vec![(0, 0)]]);
+        assert_eq!(layers(&update), [vec![(0, 0)], vec![(3, 255)]]);
     }
 
     #[test]
     fn removed_fixtures_move_the_values_of_the_others() {
         let mut engine = engine();
-        engine.set_value(ANNA, "A", "Dimmer", &Percent(100.0)).unwrap();
-        engine.set_value(ANNA, "B", "Dimmer", &Percent(100.0)).unwrap();
+        engine.set_value(ANNA, "A", "Dimmer", &Percent(100.0), &both()).unwrap();
+        engine.set_value(ANNA, "B", "Dimmer", &Percent(100.0), &both()).unwrap();
         engine.remove_fixture("A").unwrap();
         let update = engine.output_update();
 
@@ -354,11 +536,11 @@ mod tests {
     #[test]
     fn sessions_only_clear_their_own_programmer() {
         let mut engine = engine();
-        engine.set_value(ANNA, "A", "Dimmer", &Percent(100.0)).unwrap();
-        engine.set_value(BEN, "B", "Dimmer", &Percent(100.0)).unwrap();
+        engine.set_value(ANNA, "A", "Dimmer", &Percent(100.0), &both()).unwrap();
+        engine.set_value(BEN, "B", "Dimmer", &Percent(100.0), &both()).unwrap();
 
         let (reply_to, reply) = mpsc::channel();
-        let change = engine.handle(FixtureCommand::ClearProgrammer { owner: ANNA, reply_to }, None);
+        let change = engine.handle(FixtureCommand::ClearProgrammer { owner: ANNA, reply_to }, &both());
 
         assert_eq!((change, reply.recv().unwrap()), (Change::Values, Ok(())));
         assert_eq!(layers(&engine.output_update()), [vec![(3, 255)]]);
@@ -371,7 +553,7 @@ mod tests {
             owner: ANNA, fixture: "C".into(), attribute: "Pan".into(), value: Percent(1.0), reply_to
         };
 
-        assert_eq!(engine().handle(command, None), Change::Nothing);
+        assert_eq!(engine().handle(command, &both()), Change::Nothing);
         assert_eq!(reply.recv().unwrap(), Err(FixtureError::UnknownFixture("C".into())));
     }
 
@@ -386,5 +568,60 @@ mod tests {
         engine.add_fixture("C".into(), fixture_type, &[(9, 0)]).unwrap();
         let types: Vec<_> = engine.patch.fixtures().map(|fixture| &fixture.fixture_type).collect();
         assert!(Arc::ptr_eq(types[0], types[2]));
+    }
+
+    #[test]
+    fn locked_channels_can_be_taken() {
+        let mut engine = engine();
+        engine.set_value(ANNA, "A", "Dimmer", &Percent(100.0), &both()).unwrap();
+        let state = engine.set_value(BEN, "A", "Dimmer", &Percent(0.0), &both()).unwrap();
+        assert_eq!(state, ValueState::SuppressedBy(vec![ANNA]));
+        assert_eq!(engine.list_programmer(BEN)[0].state, state);
+        assert_eq!(layers(&engine.output_update()), [vec![(1, 255)]]);
+
+        engine.take_values(BEN, "A", Some("dimmer"), &both()).unwrap();
+        assert_eq!(layers(&engine.output_update()), [vec![(1, 0)]]);
+        assert_eq!(engine.notices, [
+            TakenNotice { to: ANNA, by: BEN, fixture: "A".into(), name: Some("Dimmer".into()) }
+        ]);
+        assert_eq!(engine.take_values(BEN, "A", None, &both()), Err(FixtureError::NothingToTake));
+    }
+
+    #[test]
+    fn blind_users_cannot_change_the_output() {
+        let mut engine = engine();
+        engine.programmers.go_blind(ANNA);
+        assert_eq!(engine.set_value(ANNA, "A", "Pan", &Percent(100.0), &both()), Ok(ValueState::Blind));
+        assert_eq!(engine.take_values(ANNA, "A", None, &both()), Err(FixtureError::ProgrammerIsBlind));
+        assert!(layers(&engine.output_update()).is_empty());
+        assert_eq!(engine.go_live(ANNA, &both()), Ok(ValueState::Live));
+
+        let blind_role = Sessions::from([(1, ClientSession::new_test("Anna", UserRole::BlindProgrammer, true))]);
+        assert_eq!(engine.go_live(ANNA, &blind_role), Err(FixtureError::RoleIsBlind));
+        assert_eq!(engine.adopt_programmers(ANNA, None, &blind_role), Err(FixtureError::RoleIsBlind));
+    }
+
+    #[test]
+    fn programmers_can_be_listed() {
+        let mut engine = engine();
+        engine.set_value(ANNA, "B", "Pan", &Percent(50.0), &both()).unwrap();
+
+        assert_eq!(engine.list_programmer(BEN), []);
+        assert_eq!(engine.list_programmer(ANNA), [ProgrammerEntry {
+            fixture: "B".into(), geometry: "Base".into(), function: "Pan".into(), value: "50%".into(), state: ValueState::Live
+        }]);
+    }
+
+    #[test]
+    fn single_attributes_can_be_cleared() {
+        let mut engine = engine();
+        engine.set_value(ANNA, "A", "Pan", &Percent(100.0), &both()).unwrap();
+        engine.set_value(ANNA, "A", "Dimmer", &Percent(100.0), &both()).unwrap();
+
+        engine.clear_values(ANNA, "A", Some("pan")).unwrap();
+        assert_eq!(layers(&engine.output_update()), [vec![(1, 255)]]);
+        engine.clear_values(ANNA, "A", None).unwrap();
+        assert!(layers(&engine.output_update()).is_empty());
+        assert!(matches!(engine.clear_values(ANNA, "A", Some("Zoom")), Err(FixtureError::UnknownAttribute { .. })));
     }
 }

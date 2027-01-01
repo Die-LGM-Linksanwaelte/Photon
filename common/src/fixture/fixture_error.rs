@@ -36,6 +36,14 @@ pub enum FixtureError {
     UnknownChannelSet { name: String, available: Vec<String> },
     /// The value is infinite or not a number.
     InvalidNumber,
+    /// The user works blind, so they can't change the output.
+    ProgrammerIsBlind,
+    /// The role of the user doesn't allow to change the output.
+    RoleIsBlind,
+    /// Nobody else uses the channels.
+    NothingToTake,
+    /// The user with this name, or everybody if it is `None`, is still connected or has no values.
+    NothingToAdopt(Option<String>),
 }
 
 impl Display for FixtureError {
@@ -70,6 +78,11 @@ impl Display for FixtureError {
                 write!(f, "There is no value named \"{name}\". Available: {}", available.join(", "))
             }
             InvalidNumber => f.write_str("The value is not a valid number"),
+            ProgrammerIsBlind => f.write_str("Your programmer is blind. Use \"live\" first"),
+            RoleIsBlind => f.write_str("Blind programmers can't change the output"),
+            NothingToTake => f.write_str("There is nothing to take, no value of somebody else is live there"),
+            NothingToAdopt(None) => f.write_str("There are no values of disconnected users"),
+            NothingToAdopt(Some(name)) => write!(f, "There is no disconnected user \"{name}\" with values"),
         }
     }
 }

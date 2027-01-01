@@ -8,6 +8,7 @@ mod cli;
 mod networking;
 mod fixture;
 mod gdtf;
+mod user;
 
 use std::io::{self, Write};
 use std::{env, thread};
@@ -17,6 +18,7 @@ use common::logging::{FileSink, Logger, TerminalSink};
 use common::logging::LogLevel::*;
 use interface::interfaces::dmx_output_loop;
 use crate::cli::run_command;
+use crate::user::User;
 
 /// Spawns the background fixture and DMX output worker threads, activates the TCP network socket,
 /// and enters the main REPL (Read-Eval-Print Loop) to process interactive user commands.
@@ -84,7 +86,7 @@ fn main() -> io::Result<()> {
         r_debug_log!(Info, "[Kernel Cli] User input: {}", input);
 
 
-        let response = run_command(None, input);
+        let response = run_command(User::Console, input);
 
         r_log!(response.0, "[Kernel Cli] {}", response.1);
     }

@@ -2,29 +2,29 @@ use std::cmp::Ordering;
 use std::io;
 use std::io::Write;
 use crate::r_log;
-use crate::networking::announce_shutdown;
+use crate::networking::{announce_shutdown, sessions};
 use common::attribute_value::ValueInput;
 use common::cli_actions::{format_addresses, CliAction, CliActionResponse};
-use common::cli_actions::CliActionResponse::{Ack, FixtureTypeInfo, UnsupportedCommand};
+use common::cli_actions::CliActionResponse::{Ack, FixtureTypeInfo, UnsupportedCommand, ValuesBlind, ValuesSuppressed};
 use common::logging::LogLevel;
 use common::logging::LogLevel::{Info, UserError, UserSuccess, Warning};
 use common::fixture::{ChannelDefinition, FixtureError, FixtureType, FixtureTypeSource};
 use common::r_debug_log;
 use common::gdtf::GdtfDetails;
-use common::networking::messages::SessionID;
 use common::networking::import_objects::{FileContent, GdtfSource};
 use crate::fixture;
-use crate::fixture::{FixtureSummary, ProgrammerOwner};
+use crate::fixture::{FixtureSummary, ProgrammerEntry, ValueState};
 use crate::gdtf;
+use crate::user::User;
 
 /// Executes a structured [`CliAction`], returning a tuple containing the resulting [`LogLevel`] and a message string.
 ///
 /// # Arguments
 ///
-/// * `session`    - The session of the client, or `None` if the action comes from the kernel console
+/// * `user`       - Who has sent the action
 /// * `cli_action` - Reference to the [`CliAction`] to execute
-pub(super) fn execute_cli_action(session: Option<SessionID>, cli_action: &CliAction) -> (LogLevel, String) {
-    let is_kernel = session.is_none();
+pub(super) fn execute_cli_action(user: User, cli_action: &CliAction) -> (LogLevel, String) {
+    let is_kernel = user == User::Console;
 
     match cli_action {
         CliAction::Help => {
@@ -51,13 +51,38 @@ pub(super) fn execute_cli_action(session: Option<SessionID>, cli_action: &CliAct
         },
 
         CliAction::FixtureSet { name, attribute, value } => {
-            let result = fixture::set_value(session.into(), name.clone(), attribute.clone(), value.clone());
-            describe_result(result, format!("{attribute} of {name} set to {value}"))
+            let result = fixture::set_value(user, name.clone(), attribute.clone(), value.clone());
+            describe_values(result, format!("{attribute} of {name} set to {value}"))
+        },
+
+        CliAction::FixtureTake { name, scope } => {
+            let result = fixture::take_values(user, name.clone(), scope.clone());
+            describe_result(result, format!("{} taken", describe_scope(name, scope)))
+        },
+
+        CliAction::FixtureClear { name, scope } => {
+            let result = fixture::clear_values(user, name.clone(), scope.clone());
+            describe_result(result, format!("{} cleared", describe_scope(name, scope)))
         },
 
         CliAction::ProgrammerClear => {
-            describe_result(fixture::clear_programmer(session.into()), "Programmer cleared".to_string())
+            describe_result(fixture::clear_programmer(user), "Programmer cleared".to_string())
         },
+
+        CliAction::ProgrammerBlind => {
+            describe_blind(fixture::go_blind(user))
+        },
+
+        CliAction::ProgrammerLive => {
+            describe_values(fixture::go_live(user), "Your programmer is live now".to_string())
+        },
+
+        CliAction::ProgrammerAdopt { user_name } => {
+            let from = user_name.as_ref().map_or("all disconnected users".to_string(), |name| format!("\"{name}\""));
+            describe_result(fixture::adopt_programmers(user, user_name.clone()), format!("You have the values of {from} now"))
+        },
+
+        CliAction::ProgrammerList => (Info, format_programmer(fixture::list_programmer(user))),
 
         CliAction::FixtureGetType { fixture_name } => match fixture::get_fixture_type(fixture_name.clone()) {
             Ok(fixture_type) => (Info, format!("\"{fixture_name}\" is a fixture of the type \"{fixture_type}\"")),
@@ -92,7 +117,7 @@ pub(super) fn execute_cli_action(session: Option<SessionID>, cli_action: &CliAct
         },
 
         CliAction::OtherCommands {command} => {
-            execute_debug_command(session, command.clone())
+            execute_debug_command(user, command.clone())
         },
 
         //_ => (Error, "Not yet implemented".to_string())
@@ -106,14 +131,72 @@ fn describe_result(result: Result<(), FixtureError>, success: String) -> (LogLev
     }
 }
 
+/// Like [`describe_result`], but also tells the user if their values have no effect.
+fn describe_values(result: Result<ValueState, FixtureError>, success: String) -> (LogLevel, String) {
+    match result {
+        Ok(ValueState::Live) => (UserSuccess, success),
+        Ok(ValueState::Blind) => (UserSuccess, format!("{success} (blind)")),
+        Ok(ValueState::SuppressedBy(owners)) => {
+            (Warning, format!("{success}, but suppressed by {}. Use \"take\" to get the channels",
+                              display_names(owners).join(" and ")))
+        }
+        Err(e) => (UserError, format!("Error: {e}")),
+    }
+}
+
+/// Warns the user if values have disappeared from the stage.
+fn describe_blind(result: Result<usize, FixtureError>) -> (LogLevel, String) {
+    match result {
+        Ok(0) => (UserSuccess, "Your programmer is blind now".to_string()),
+        Ok(count) => {
+            (Warning, format!("Your programmer is blind now, so {count} of your values have no effect on stage anymore"))
+        }
+        Err(e) => (UserError, format!("Error: {e}")),
+    }
+}
+
+/// For example `Pan of spot1`
+fn describe_scope(fixture: &str, scope: &Option<String>) -> String {
+    scope.as_ref().map_or(fixture.to_string(), |scope| format!("{scope} of {fixture}"))
+}
+
+fn display_names(users: Vec<User>) -> Vec<String> {
+    let sessions = sessions();
+    users.into_iter().map(|user| user.display_name(&sessions)).collect()
+}
+
+/// Lists the values of a programmer, one per line.
+fn format_programmer(mut entries: Vec<ProgrammerEntry>) -> String {
+    if entries.is_empty() {
+        return "Your programmer is empty.".to_string();
+    }
+    entries.sort_by(|left, right| {
+        natural_cmp(&left.fixture, &right.fixture)
+            .then_with(|| natural_cmp(&left.geometry, &right.geometry))
+            .then_with(|| left.function.cmp(&right.function))
+    });
+
+    let mut output = "Your programmer:".to_string();
+    for entry in entries {
+        let state = match entry.state {
+            ValueState::Live => "live".to_string(),
+            ValueState::Blind => "blind".to_string(),
+            ValueState::SuppressedBy(owners) if owners.is_empty() => "suppressed, but the channel is free now".to_string(),
+            ValueState::SuppressedBy(owners) => format!("suppressed by {}", display_names(owners).join(" and ")),
+        };
+        output.push_str(&format!("\n{} {} ({}): {}, {state}", entry.fixture, entry.function, entry.geometry, entry.value));
+    }
+    output
+}
+
 /// Checks if the given string is a valid debug command and executes it.
 /// Returns a tuple containing the resulting [`LogLevel`] and a message string.
 ///
 /// # Arguments
 ///
-/// * `session` - The session of the client, or `None` if the command comes from the kernel console
+/// * `user`    - Who has sent the command
 /// * `line`    - The raw debug command string
-fn execute_debug_command(session: Option<SessionID>, line: String) -> (LogLevel, String) {
+fn execute_debug_command(user: User, line: String) -> (LogLevel, String) {
     let mut line_iter = line.split_ascii_whitespace();
     //We want to check the arg count, we don't want the command counted
     let arg_count = line_iter.clone().count().saturating_sub(1);
@@ -127,7 +210,7 @@ fn execute_debug_command(session: Option<SessionID>, line: String) -> (LogLevel,
 
             let new_command = CliAction::FixtureNew(FixtureType { name: fixture_type_name.clone(), channels });
 
-            if let (UserError, error) = execute_cli_action(session, &new_command) {
+            if let (UserError, error) = execute_cli_action(user, &new_command) {
                 return (UserError, error);
             }
             for i in 0..50 {
@@ -137,7 +220,7 @@ fn execute_debug_command(session: Option<SessionID>, line: String) -> (LogLevel,
                     addresses: vec![(i * 3, 0)],
                 };
 
-                match execute_cli_action(session, &add_command) {
+                match execute_cli_action(user, &add_command) {
                     (UserSuccess, _) => continue,
                     x => return x
                 }
@@ -160,7 +243,7 @@ fn execute_debug_command(session: Option<SessionID>, line: String) -> (LogLevel,
                     value: ValueInput::Percent(percent),
                 };
 
-                match execute_cli_action(session, &set_command) {
+                match execute_cli_action(user, &set_command) {
                     (UserSuccess, _) => continue,
                     x => return x
                 }
@@ -185,9 +268,9 @@ fn execute_debug_command(session: Option<SessionID>, line: String) -> (LogLevel,
 ///
 /// # Arguments
 ///
-/// * `session`    - The session of the client
+/// * `user`       - Who has sent the action
 /// * `cli_action` - Reference to the [`CliAction`] to process implicitly
-pub(crate) fn execute_implicit_cli_action(session: SessionID, cli_action: &CliAction) -> CliActionResponse {
+pub(crate) fn execute_implicit_cli_action(user: User, cli_action: &CliAction) -> CliActionResponse {
     match cli_action {
         CliAction::Help => {
             r_debug_log!(Warning, "A Client has sent an implicit Help-Command. Please dont let him do that.");
@@ -207,10 +290,27 @@ pub(crate) fn execute_implicit_cli_action(session: SessionID, cli_action: &CliAc
         CliAction::FixtureRemove { fixture_name } => respond(fixture::remove_fixture(fixture_name.clone())),
 
         CliAction::FixtureSet { name, attribute, value } => {
-            respond(fixture::set_value(ProgrammerOwner::Session(session), name.clone(), attribute.clone(), value.clone()))
+            respond_values(fixture::set_value(user, name.clone(), attribute.clone(), value.clone()))
         }
 
-        CliAction::ProgrammerClear => respond(fixture::clear_programmer(ProgrammerOwner::Session(session))),
+        CliAction::FixtureTake { name, scope } => {
+            respond(fixture::take_values(user, name.clone(), scope.clone()))
+        }
+
+        CliAction::FixtureClear { name, scope } => {
+            respond(fixture::clear_values(user, name.clone(), scope.clone()))
+        }
+
+        CliAction::ProgrammerBlind => respond(fixture::go_blind(user).map(|_| ())),
+        CliAction::ProgrammerLive => respond_values(fixture::go_live(user)),
+        CliAction::ProgrammerAdopt { user_name } => respond(fixture::adopt_programmers(user, user_name.clone())),
+
+        CliAction::ProgrammerList => {
+            r_debug_log!(Warning, "A client has sent an implicit Programmer-Command. It only exists as text.");
+            UnsupportedCommand
+        }
+
+        CliAction::ProgrammerClear => respond(fixture::clear_programmer(user)),
 
         CliAction::FixtureGetType { fixture_name } => match fixture::get_fixture_type(fixture_name.clone()) {
             Ok(fixture_type) => FixtureTypeInfo(fixture_type),
@@ -255,6 +355,15 @@ fn respond(result: Result<(), FixtureError>) -> CliActionResponse {
             r_debug_log!(Warning, "An implicit command threw an (User-)Error: {}", e);
             CliActionResponse::FixtureError(e)
         }
+    }
+}
+
+fn respond_values(result: Result<ValueState, FixtureError>) -> CliActionResponse {
+    match result {
+        Ok(ValueState::Live) => Ack,
+        Ok(ValueState::Blind) => ValuesBlind,
+        Ok(ValueState::SuppressedBy(owners)) => ValuesSuppressed { by: display_names(owners) },
+        Err(e) => respond(Err(e)),
     }
 }
 

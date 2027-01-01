@@ -1,17 +1,15 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, LazyLock};
-use common::attribute_value::FunctionValue;
 use common::dmx_plan::{DmxPlan, PlannedChannel, ValueLayer};
-use common::feature_catalog::ChannelKey;
 use common::fixture::{ChannelInUniverse, FixtureError, PropertyType, SimplePropertyType, MAX_CHANNEL, MAX_UNIVERSE};
 use common::networking::subscription_objects::{DMXConfigForClientState, DMXConfigurationForClient};
 use crate::fixture::dmx_plan::PlanInput;
 use crate::fixture::fixture_type::{Channel, FixtureType};
-use crate::fixture::programmer::FixtureValues;
+use crate::fixture::programmer::{ChannelValues, FixtureValues};
 
 /// Used for all fixtures without values
-static NO_VALUES: LazyLock<HashMap<ChannelKey, FunctionValue>> = LazyLock::new(HashMap::new);
+static NO_VALUES: LazyLock<ChannelValues> = LazyLock::new(HashMap::new);
 
 /// Identifies a fixture inside of the kernel. It never changes, even if the fixture gets another name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -114,6 +112,10 @@ impl Fixture {
 impl Patch {
     pub fn fixtures(&self) -> impl Iterator<Item = &Fixture> {
         self.fixtures.values()
+    }
+
+    pub fn get(&self, id: FixtureId) -> Option<&Fixture> {
+        self.fixtures.get(&id)
     }
 
     /// # Errors

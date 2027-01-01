@@ -6,9 +6,10 @@
 //! ## Key Components
 //! - [`fixture_type`]: The model of a device in one of its DMX modes.
 //! - [`patch`]: All fixtures with their addresses.
-//! - [`programmer`]: The values of each user.
+//! - [`programmer`]: The values of each user, and who is allowed to change which channel.
 //! - [`value_selection`]: Finds the channels and functions for a value the user entered.
 //! - [`dmx_values`] and [`dmx_plan`]: Convert the values to DMX for the interface.
+mod channel_scope;
 mod custom_type;
 mod dmx_plan;
 mod dmx_values;
@@ -21,9 +22,8 @@ mod patch;
 mod programmer;
 mod value_selection;
 
-pub use fixture_command::FixtureSummary;
+pub use fixture_command::{FixtureSummary, ProgrammerEntry, TakenNotice, ValueState};
 pub use fixture_engine::{
-    add_fixture, clear_programmer, define_type, get_fixture_type, list_fixtures, move_fixture, remove_fixture, set_value,
-    FixtureEngine
+    add_fixture, adopt_programmers, clear_programmer, clear_values, define_type, end_programmer, get_fixture_type, go_blind,
+    go_live, list_fixtures, list_programmer, move_fixture, remove_fixture, set_value, take_values, FixtureEngine
 };
-pub use programmer::ProgrammerOwner;

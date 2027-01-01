@@ -475,6 +475,7 @@ pub(crate) fn handle_incoming_network_data(
                 TcpServerMessage::ImplicitCommandOutput { .. } => {} //TODO..
                 TcpServerMessage::ImportFinished { .. } => {} //TODO..
                 TcpServerMessage::FetchResult { .. } => {} //TODO..
+                TcpServerMessage::ValuesTaken { .. } => {} //TODO..
                 TcpServerMessage::EditGranted { .. } => {}
                 TcpServerMessage::EditDenied { .. } => {}
                 TcpServerMessage::DropEditAck(_) => {}

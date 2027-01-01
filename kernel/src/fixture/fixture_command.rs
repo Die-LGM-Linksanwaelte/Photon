@@ -2,7 +2,7 @@ use std::sync::mpsc::Sender;
 use common::attribute_value::ValueInput;
 use common::fixture::{ChannelInUniverse, FixtureError};
 use crate::fixture::fixture_type::FixtureType;
-use crate::fixture::programmer::ProgrammerOwner;
+use crate::user::User;
 
 /// The answer to a command that only succeeds or fails
 pub(super) type Reply = Sender<Result<(), FixtureError>>;
@@ -15,8 +15,27 @@ pub(super) enum FixtureCommand {
     MoveFixture { name: String, addresses: Vec<ChannelInUniverse>, reply_to: Reply },
     RemoveFixture { name: String, reply_to: Reply },
     /// Sets an attribute of a fixture in the programmer of the owner.
-    SetValue { owner: ProgrammerOwner, fixture: String, attribute: String, value: ValueInput, reply_to: Reply },
-    ClearProgrammer { owner: ProgrammerOwner, reply_to: Reply },
+    SetValue {
+        owner: User,
+        fixture: String,
+        attribute: String,
+        value: ValueInput,
+        reply_to: Sender<Result<ValueState, FixtureError>>,
+    },
+    /// Makes channels live, even if somebody else has them live. The name can be an attribute or an activation group, or
+    /// `None` for the whole fixture.
+    TakeValues { owner: User, fixture: String, name: Option<String>, reply_to: Reply },
+    /// Removes the values of a fixture. The name has the same meaning as for [`TakeValues`](Self::TakeValues).
+    ClearValues { owner: User, fixture: String, name: Option<String>, reply_to: Reply },
+    ClearProgrammer { owner: User, reply_to: Reply },
+    /// Removes the programmer of a session that has ended.
+    EndProgrammer { owner: User, reply_to: Reply },
+    /// The answer is the number of values that were live before.
+    GoBlind { owner: User, reply_to: Sender<Result<usize, FixtureError>> },
+    GoLive { owner: User, reply_to: Sender<Result<ValueState, FixtureError>> },
+    /// Moves the values of disconnected users to the programmer of the owner. Without a name, it adopts all of them.
+    AdoptProgrammers { owner: User, name: Option<String>, reply_to: Reply },
+    ListProgrammer { owner: User, reply_to: Sender<Vec<ProgrammerEntry>> },
     GetTypeName { fixture: String, reply_to: Sender<Result<String, FixtureError>> },
     ListFixtures { reply_to: Sender<Vec<FixtureSummary>> },
 }
@@ -27,6 +46,38 @@ pub(super) enum RequestedType {
     Custom(String),
     /// Loaded from a GDTF
     Loaded(Box<FixtureType>),
+}
+
+/// Whether changed values have an effect on the output
+#[derive(Debug, Clone, PartialEq)]
+pub enum ValueState {
+    Live,
+    /// The whole programmer of the user is blind.
+    Blind,
+    /// At least some of the values have no effect, because these users have the channels live. Empty if the channel is free
+    /// again, but the value wasn't made live yet.
+    SuppressedBy(Vec<User>),
+}
+
+/// A single value in a programmer
+#[derive(Debug, PartialEq)]
+pub struct ProgrammerEntry {
+    pub fixture: String,
+    /// The part of the fixture, for example `Base.Pixel 7`
+    pub geometry: String,
+    pub function: String,
+    pub value: String,
+    pub state: ValueState,
+}
+
+/// Tells a user that somebody else has taken channels from them. Their own values are suppressed now.
+#[derive(Debug, PartialEq)]
+pub struct TakenNotice {
+    pub to: User,
+    pub by: User,
+    pub fixture: String,
+    /// The activation group or attribute, or `None` for the whole fixture
+    pub name: Option<String>,
 }
 
 /// The basic data of a fixture

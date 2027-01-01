@@ -152,6 +152,16 @@ pub enum TcpServerMessage {
         data: TopicPayload,
     },
 
+    /// Informs the client that another user has taken channels from its programmer. Its values are still there, but they
+    /// are suppressed now.
+    ValuesTaken {
+        fixture: String,
+        /// The activation group or attribute, or `None` for the whole fixture.
+        name: Option<String>,
+        /// The name of the other user.
+        by: String,
+    },
+
     /// Grants the client exclusive edit access to a resource, providing its current state.
     EditGranted {
         resource: EditableResource,

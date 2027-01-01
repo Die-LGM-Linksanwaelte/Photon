@@ -17,6 +17,7 @@ use common::networking::subscription_objects::UpdateMode;
 use crate::networking::connection_engine::{ClientSession, ConnectionID, NEXT_CONNECTION_ID, SERVER_STATE};
 use crate::networking::message_reader::{read_message, MAX_MESSAGE_SIZE_LOGGED_IN, MAX_MESSAGE_SIZE_LOGGED_OUT};
 use crate::networking::subscriptions::{add_subscription, current_payload, remove_subscription};
+use crate::fixture::end_programmer;
 use crate::gdtf::{gdtf_details, import_gdtf};
 use crate::cli::run_command;
 use crate::cli::execute_implicit_cli_action;
@@ -370,8 +371,8 @@ fn update_login_status(
                 };
 
                 state.insert(new_token, ClientSession {
-                    _user_name: user_name.clone(),
-                    _user_role: *user_role,
+                    user_name: user_name.clone(),
+                    user_role: *user_role,
                     active_connection: Some((tx_channel.clone(), connection_id)),
                     subscriptions: vec![]
                 });
@@ -423,9 +424,8 @@ fn update_login_status(
 
         TcpClientMessage::Logout => {
             if let Some(old_token) = old_token {
-                let mut state = SERVER_STATE.write().unwrap();
-
-                state.remove(&old_token);
+                SERVER_STATE.write().unwrap().remove(&old_token);
+                let _ = end_programmer(old_token.into());
                 r_log!(SuccessEvent,"[Conn {}] Client logged out successfully", connection_id);
             } else {
                 //User wanted to log out, but wasn't logged in in the first place
@@ -490,7 +490,7 @@ fn handle_messages(
         }
 
         TcpClientMessage::ExecuteCommand{ command, response_id} => {
-            let answer = run_command(Some(token), command);
+            let answer = run_command(token.into(), command);
             r_log!(answer.0, "[Conn {}] {}", connection_id, answer.1);
             Some(CommandOutput{
                 answer,
@@ -499,7 +499,7 @@ fn handle_messages(
         }
 
         TcpClientMessage::ExecuteImplicitCommand { command, response_id} => {
-            let answer = execute_implicit_cli_action(token, &command);
+            let answer = execute_implicit_cli_action(token.into(), &command);
             //TODO Add logging for this
             Some(ImplicitCommandOutput {
                 answer,

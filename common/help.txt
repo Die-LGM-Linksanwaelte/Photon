@@ -51,8 +51,40 @@ COMMANDS:
         set spot1 Gobo1 "Gobo 3"
         set spot1 Gobo1SelectShake "Gobo 3" 80%
 
-  clear
-      Removes all values from your programmer.
+      If another connected user has the channel, your value is suppressed: It is saved, but has no effect.
+
+  take <name> [<attribute>|<activation_group>]
+      Takes channels from another user. Your suppressed values become live, or you get the value of the other user
+      if you have none. The other user is informed, and their values are suppressed.
+      Everything that belongs together is taken at once, for example Tilt together with Pan.
+
+      Examples:
+        take spot1
+        take spot1 Pan
+
+  programmer
+      Lists all values in your programmer, and whether they are live, blind or suppressed.
+
+  blind
+      Disconnects your whole programmer from the output, for example to prepare something. Other users can use its
+      channels meanwhile. Your live values disappear from the stage.
+
+  live
+      Ends 'blind', and makes suppressed values live if their channel is free again. Values stay suppressed if another
+      user has the channel.
+
+  adopt [<user_name>]
+      Moves the values of all disconnected users to your programmer, for example after your own client has crashed.
+      With a name, only the values of users with this name.
+
+  clear [<name>] [<attribute>|<activation_group>]
+      Removes all values from your programmer, or only the ones of a fixture or attribute. Everything that belongs
+      together is removed at once, like for 'take'.
+
+      Examples:
+        clear
+        clear spot1
+        clear spot1 Pan
 
   type <fixture_name>
       Prints the fixture type of an existing fixture.

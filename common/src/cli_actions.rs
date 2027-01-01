@@ -44,8 +44,39 @@ pub enum CliAction {
         value: ValueInput,
     },
 
+    /// Makes channels live in the programmer of the user, even if somebody else has them live.
+    FixtureTake {
+        /// Name of the fixture.
+        name: String,
+        /// Name of an attribute or activation group, or `None` for the whole fixture.
+        scope: Option<String>,
+    },
+
+    /// Removes the values of a fixture from the programmer of the user.
+    FixtureClear {
+        /// Name of the fixture.
+        name: String,
+        /// Name of an attribute or activation group, or `None` for the whole fixture.
+        scope: Option<String>,
+    },
+
     /// Removes all values from the programmer of the user.
     ProgrammerClear,
+
+    /// Disconnects the programmer of the user from the output, including new values.
+    ProgrammerBlind,
+
+    /// Connects the programmer of the user to the output. Channels that somebody else has live stay suppressed.
+    ProgrammerLive,
+
+    /// Moves the values of disconnected users to the programmer of the user.
+    ProgrammerAdopt {
+        /// Only adopts the values of users with this name, or of everybody if it is `None`.
+        user_name: Option<String>,
+    },
+
+    /// Lists all values in the programmer of the user.
+    ProgrammerList,
 
     /// Queries the fixture type name for a given fixture instance.
     FixtureGetType {
@@ -94,6 +125,15 @@ pub enum CliActionResponse {
     /// Acknowledges successful execution without specific data.
     Ack,
 
+    /// The command was successful, but the values have no effect, because the whole programmer of the user is blind.
+    ValuesBlind,
+
+    /// The command was successful, but at least some of the values have no effect, because others have the channels live.
+    ValuesSuppressed {
+        /// The names of the other users.
+        by: Vec<String>,
+    },
+
     /// Returns metadata or type information about a fixture.
     FixtureTypeInfo(String),
 
@@ -107,6 +147,11 @@ pub enum CliActionResponse {
 /// Formats start addresses like the user enters them: `[universe].[channel]`, separated by spaces.
 pub fn format_addresses(addresses: &[ChannelInUniverse]) -> String {
     addresses.iter().map(|(channel, universe)| format!("{universe}.{channel}")).collect::<Vec<_>>().join(" ")
+}
+
+/// Formats an optional argument with a space in front of it.
+fn format_optional(argument: &Option<String>) -> String {
+    argument.as_ref().map_or(String::new(), |argument| format!(" {argument}"))
 }
 
 impl Display for CliAction {
@@ -124,8 +169,20 @@ impl Display for CliAction {
                 write!(f, "remove {}", fixture_name),
             CliAction::FixtureSet { name, attribute, value } =>
                 write!(f, "set {} {} {}", name, attribute, value),
+            CliAction::FixtureTake { name, scope } =>
+                write!(f, "take {}{}", name, format_optional(scope)),
+            CliAction::FixtureClear { name, scope } =>
+                write!(f, "clear {}{}", name, format_optional(scope)),
             CliAction::ProgrammerClear =>
                 write!(f, "clear"),
+            CliAction::ProgrammerBlind =>
+                write!(f, "blind"),
+            CliAction::ProgrammerLive =>
+                write!(f, "live"),
+            CliAction::ProgrammerAdopt { user_name } =>
+                write!(f, "adopt{}", format_optional(user_name)),
+            CliAction::ProgrammerList =>
+                write!(f, "programmer"),
             CliAction::FixtureGetType {fixture_name} =>
                 write!(f, "type {}", fixture_name),
             CliAction::ImportGdtf { rid_or_path } =>
@@ -146,6 +203,8 @@ impl Display for CliActionResponse {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
             CliActionResponse::Ack => write!(f, "ack"),
+            CliActionResponse::ValuesBlind => write!(f, "ValuesBlind"),
+            CliActionResponse::ValuesSuppressed { by } => write!(f, "ValuesSuppressed by {}", by.join(", ")),
             CliActionResponse::FixtureTypeInfo(type_info) => write!(f, "FixtureTypeInfo {}", type_info),
             CliActionResponse::FixtureError(e) => write!(f, "FixtureError: {}", e),
             CliActionResponse::UnsupportedCommand => write!(f, "Unsupported Command"),

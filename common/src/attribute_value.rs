@@ -18,6 +18,16 @@ pub enum AttributeValue {
     },
 }
 
+impl Display for AttributeValue {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            AttributeValue::Physical(value) => write!(f, "{value}"),
+            AttributeValue::Percent(percent) => write!(f, "{percent}%"),
+            AttributeValue::ChannelSet { name, position } => write_channel_set(f, name, *position),
+        }
+    }
+}
+
 /// The value of a channel. The function is necessary, because multiple functions can have the same attribute and the same
 /// physical range, for example `Gobo 1 Index` and `Gobo 1 Shake`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -45,8 +55,12 @@ impl Display for ValueInput {
         match self {
             ValueInput::Number(number) => write!(f, "{number}"),
             ValueInput::Percent(percent) => write!(f, "{percent}%"),
-            ValueInput::ChannelSet { name, position: None } => write!(f, "\"{name}\""),
-            ValueInput::ChannelSet { name, position: Some(position) } => write!(f, "\"{name}\" {position}%"),
+            ValueInput::ChannelSet { name, position } => write_channel_set(f, name, *position),
         }
     }
+}
+
+fn write_channel_set(f: &mut Formatter<'_>, name: &str, position: Option<f64>) -> fmt::Result {
+    write!(f, "\"{name}\"")?;
+    position.map_or(Ok(()), |position| write!(f, " {position}%"))
 }

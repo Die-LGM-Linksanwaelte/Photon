@@ -2,7 +2,7 @@ use std::ops::RangeInclusive;
 use common::attribute_value::{AttributeValue, FunctionValue, ValueInput};
 use common::feature_catalog::{ChannelKey, FunctionKey};
 use common::fixture::FixtureError;
-use crate::fixture::dmx_values::{middle_of, ResolvedValue, ValueResolver};
+use crate::fixture::dmx::{middle_of, ResolvedValue, ValueResolver};
 use crate::fixture::fixture_type::{Channel, FixtureType, Function, ModeCondition};
 use crate::fixture::programmer::ChannelValues;
 
@@ -42,7 +42,7 @@ impl FixtureType {
         let mut resolver = ValueResolver::new(self, values);
 
         self.channels.iter()
-            .filter(|channel| channel.set_value(values).and_then(|value| value.function)
+            .filter(|channel| channel.chosen_value(values).and_then(|value| value.function)
                 .is_some_and(|function| !resolver.is_available(&channel.functions[function])))
             .map(ChannelKey::from)
             .collect()
@@ -162,7 +162,7 @@ impl<'a> ValueLinks<'a> {
     fn add_all_mode_masters(&mut self, channels: &[usize]) {
         for channel in channels {
             let channel = &self.fixture_type.channels[*channel];
-            let function = channel.set_value(&self.values).and_then(|value| value.function);
+            let function = channel.chosen_value(&self.values).and_then(|value| value.function);
 
             if let Some(function) = function {
                 self.add_mode_masters(&channel.functions[function]);
@@ -188,7 +188,7 @@ impl<'a> ValueLinks<'a> {
     fn add_value(&mut self, index: usize, value: ResolvedValue) {
         let channel = &self.fixture_type.channels[index];
         // Keeps the value exactly like the user has entered it
-        if channel.set_value(&self.values) != Some(value) {
+        if channel.chosen_value(&self.values) != Some(value) {
             let Some(function_value) = self.fixture_type.to_function_value(channel, value) else { return };
             self.values.insert(ChannelKey::from(channel), function_value);
         }
@@ -352,7 +352,7 @@ mod tests {
         let values = values.iter().cloned().collect();
 
         fixture_type.channels.iter()
-            .filter_map(|channel| Some((channel, channel.set_value(&values)?)))
+            .filter_map(|channel| Some((channel, channel.chosen_value(&values)?)))
             .map(|(channel, value)| {
                 let path = channel.geometry_path[1..].iter().map(|name| format!("{name}.")).collect::<String>();
                 format!("{path}{} {} {}", channel.name, channel.functions[value.function.unwrap()].name, value.value)

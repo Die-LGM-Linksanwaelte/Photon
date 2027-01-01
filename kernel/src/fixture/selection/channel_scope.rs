@@ -46,7 +46,7 @@ impl FixtureType {
     /// Returns the mode masters that are needed by the functions of the values.
     pub fn required_mode_masters(&self, values: &ChannelValues) -> Vec<ChannelKey> {
         let functions = self.channels.iter().filter_map(|channel| {
-            channel.set_value(values)?.function.map(|function| &channel.functions[function])
+            channel.chosen_value(values)?.function.map(|function| &channel.functions[function])
         });
 
         self.keys_of(&self.mode_masters(functions))

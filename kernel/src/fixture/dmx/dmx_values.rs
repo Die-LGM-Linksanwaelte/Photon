@@ -18,13 +18,13 @@ pub struct ResolvedChannel {
     /// The default that is valid in the current mode
     pub default: ResolvedValue,
     /// The value that was chosen by the user, if it is usable
-    pub set: Option<ResolvedValue>,
+    pub chosen: Option<ResolvedValue>,
 }
 
 impl ResolvedChannel {
     /// The value the channel has at the moment
     pub fn current(&self) -> ResolvedValue {
-        self.set.unwrap_or(self.default)
+        self.chosen.unwrap_or(self.default)
     }
 }
 
@@ -38,14 +38,14 @@ impl FixtureType {
     ///
     /// # Arguments
     ///
-    /// * `set_values` - The values that were chosen by the user
-    pub fn dmx_values(&self, set_values: &HashMap<ChannelKey, FunctionValue>) -> Vec<u32> {
-        self.resolve_values(set_values).iter().map(|channel| channel.current().value).collect()
+    /// * `chosen_values` - The values that were chosen by the user
+    pub fn dmx_values(&self, chosen_values: &HashMap<ChannelKey, FunctionValue>) -> Vec<u32> {
+        self.resolve_values(chosen_values).iter().map(|channel| channel.current().value).collect()
     }
 
-    /// Like [`FixtureType::dmx_values`], but with the functions, and with the defaults of channels that are set.
-    pub fn resolve_values(&self, set_values: &HashMap<ChannelKey, FunctionValue>) -> Vec<ResolvedChannel> {
-        let mut resolver = ValueResolver::new(self, set_values);
+    /// Like [`FixtureType::dmx_values`], but with the functions, and with the defaults of channels with a chosen value.
+    pub fn resolve_values(&self, chosen_values: &HashMap<ChannelKey, FunctionValue>) -> Vec<ResolvedChannel> {
+        let mut resolver = ValueResolver::new(self, chosen_values);
 
         (0..self.channels.len()).map(|channel| resolver.resolve(channel)).collect()
     }
@@ -74,14 +74,14 @@ impl FixtureType {
 /// Calculates the values in the necessary order, because the default of a channel can depend on its mode master.
 pub struct ValueResolver<'a> {
     fixture_type: &'a FixtureType,
-    set_values: &'a HashMap<ChannelKey, FunctionValue>,
+    chosen_values: &'a HashMap<ChannelKey, FunctionValue>,
     /// `None` if the channel isn't calculated yet
     channels: Vec<Option<ResolvedChannel>>,
 }
 
 impl<'a> ValueResolver<'a> {
-    pub fn new(fixture_type: &'a FixtureType, set_values: &'a HashMap<ChannelKey, FunctionValue>) -> Self {
-        Self { fixture_type, set_values, channels: vec![None; fixture_type.channels.len()] }
+    pub fn new(fixture_type: &'a FixtureType, chosen_values: &'a HashMap<ChannelKey, FunctionValue>) -> Self {
+        Self { fixture_type, chosen_values, channels: vec![None; fixture_type.channels.len()] }
     }
 
     /// # Arguments
@@ -94,17 +94,17 @@ impl<'a> ValueResolver<'a> {
 
         let channel = &self.fixture_type.channels[index];
         // Stops the recursion if channels depend on each other
-        let set = channel.set_value(self.set_values);
-        self.channels[index] = Some(ResolvedChannel { default: channel.initial_value(), set });
+        let chosen = channel.chosen_value(self.chosen_values);
+        self.channels[index] = Some(ResolvedChannel { default: channel.initial_value(), chosen });
 
-        let resolved = ResolvedChannel { default: self.default_value(channel), set };
+        let resolved = ResolvedChannel { default: self.default_value(channel), chosen };
         self.channels[index] = Some(resolved);
         resolved
     }
 
     /// The function of the value that was chosen by the user
-    pub fn set_function(&self, channel: &Channel) -> Option<usize> {
-        let function = &self.set_values.get(&ChannelKey::from(channel))?.function;
+    pub fn chosen_function(&self, channel: &Channel) -> Option<usize> {
+        let function = &self.chosen_values.get(&ChannelKey::from(channel))?.function;
         channel.find_function(&function.logical_channel, &function.name)
     }
 
@@ -128,15 +128,15 @@ impl<'a> ValueResolver<'a> {
 
 impl Channel {
     /// The value that was chosen by the user. `None` if there is none, or if it isn't usable.
-    pub fn set_value(&self, set_values: &HashMap<ChannelKey, FunctionValue>) -> Option<ResolvedValue> {
+    pub fn chosen_value(&self, chosen_values: &HashMap<ChannelKey, FunctionValue>) -> Option<ResolvedValue> {
         // Most fixtures have no values, and creating the key is much slower than this check
-        if set_values.is_empty() {
+        if chosen_values.is_empty() {
             return None;
         }
 
-        let set_value = set_values.get(&ChannelKey::from(self))?;
-        let function = self.find_function(&set_value.function.logical_channel, &set_value.function.name)?;
-        let value = self.functions[function].to_dmx(&set_value.value)?;
+        let chosen_value = chosen_values.get(&ChannelKey::from(self))?;
+        let function = self.find_function(&chosen_value.function.logical_channel, &chosen_value.function.name)?;
+        let value = self.functions[function].to_dmx(&chosen_value.value)?;
 
         Some(ResolvedValue { value, function: Some(function) })
     }

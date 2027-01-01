@@ -4,7 +4,7 @@ use std::sync::{Arc, LazyLock};
 use common::dmx_plan::{DmxPlan, PlannedChannel, ValueLayer};
 use common::fixture::{ChannelInUniverse, FixtureError, PropertyType, SimplePropertyType, MAX_CHANNEL, MAX_UNIVERSE};
 use common::networking::subscription_objects::{DMXConfigForClientState, DMXConfigurationForClient};
-use crate::fixture::dmx_plan::PlanInput;
+use crate::fixture::dmx::PlanInput;
 use crate::fixture::fixture_type::{Channel, FixtureType};
 use crate::fixture::programmer::{ChannelValues, FixtureValues};
 
@@ -193,9 +193,9 @@ impl Patch {
     ///
     /// # Arguments
     ///
-    /// * `set_values` - The values that decide which modes are active, and therefore which defaults are used
-    pub fn plan(&self, set_values: &FixtureValues) -> DmxPlan {
-        self.plan_inputs(set_values).flat_map(Vec::<PlannedChannel>::from).collect()
+    /// * `chosen_values` - The values that decide which modes are active, and therefore which defaults are used
+    pub fn plan(&self, chosen_values: &FixtureValues) -> DmxPlan {
+        self.plan_inputs(chosen_values).flat_map(Vec::<PlannedChannel>::from).collect()
     }
 
     /// Plans the values of a single source. They belong to the current [`Patch::plan`].
@@ -213,7 +213,7 @@ impl Patch {
                 fixture_type: &fixture.fixture_type,
                 first_index,
                 start_addresses: &fixture.start_addresses,
-                set_values: values.get(id).unwrap_or(&NO_VALUES),
+                chosen_values: values.get(id).unwrap_or(&NO_VALUES),
             })
         })
     }

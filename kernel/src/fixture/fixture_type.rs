@@ -1,3 +1,11 @@
+//! The model of a device in one of its DMX modes.
+//!
+//! - [`custom_type`]: Creates types that are defined by a command.
+//! - [`feature_catalog`]: What clients need to know about a type.
+mod custom_type;
+#[allow(dead_code)] //TODO Remove as soon as clients can request it
+mod feature_catalog;
+
 use std::fmt;
 use std::fmt::{Display, Formatter};
 use std::ops::RangeInclusive;

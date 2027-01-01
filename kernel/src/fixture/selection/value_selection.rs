@@ -3,7 +3,7 @@ use common::attribute_value::{AttributeValue, FunctionValue, ValueInput};
 use common::feature_catalog::{ChannelKey, FunctionKey};
 use common::fixture::FixtureError;
 use common::physical_unit::PhysicalUnit;
-use crate::fixture::dmx_values::ValueResolver;
+use crate::fixture::dmx::ValueResolver;
 use crate::fixture::fixture_type::{Channel, FixtureType, Function};
 
 /// GDTFs that don't define a physical range get this one
@@ -17,7 +17,7 @@ impl FixtureType {
     ///
     /// * `attribute`  - The name or pretty name of the attribute, regardless of upper and lower case
     /// * `input`      - The value that was entered by the user
-    /// * `set_values` - The current values of the programmer. Channels keep their function if it supports the new value
+    /// * `chosen_values` - The current values of the programmer. Channels keep their function if it supports the new value
     ///
     /// # Errors
     ///
@@ -25,14 +25,14 @@ impl FixtureType {
     /// * [`UnknownChannelSet`](FixtureError::UnknownChannelSet) – if no function of the attribute has the channel set
     /// * [`InvalidNumber`](FixtureError::InvalidNumber) – if the value is infinite or not a number
     pub fn select_values(
-        &self, attribute: &str, input: &ValueInput, set_values: &HashMap<ChannelKey, FunctionValue>
+        &self, attribute: &str, input: &ValueInput, chosen_values: &HashMap<ChannelKey, FunctionValue>
     ) -> Result<Vec<(ChannelKey, FunctionValue)>, FixtureError> {
         if number_of(input).is_some_and(|number| !number.is_finite()) {
             return Err(FixtureError::InvalidNumber);
         }
 
         let index = self.find_attribute(attribute)?;
-        let mut resolver = ValueResolver::new(self, set_values);
+        let mut resolver = ValueResolver::new(self, chosen_values);
         let values: Vec<_> = self.channels.iter()
             .filter_map(|channel| self.select_value(channel, index, input, &mut resolver))
             .collect();
@@ -66,7 +66,7 @@ impl FixtureType {
     fn select_value(
         &self, channel: &Channel, attribute: usize, input: &ValueInput, resolver: &mut ValueResolver
     ) -> Option<(ChannelKey, FunctionValue)> {
-        let current = resolver.set_function(channel);
+        let current = resolver.chosen_function(channel);
         let mut candidates: Vec<(usize, &Function, AttributeValue)> = channel.functions.iter().enumerate()
             .filter(|(_, function)| function.attribute == Some(attribute))
             .filter_map(|(index, function)| Some((index, function, self.interpret(function, input)?)))
@@ -195,9 +195,9 @@ mod tests {
 
     /// The selected values as geometry, function and value
     fn select(
-        attribute: &str, input: ValueInput, set_values: &HashMap<ChannelKey, FunctionValue>
+        attribute: &str, input: ValueInput, chosen_values: &HashMap<ChannelKey, FunctionValue>
     ) -> Result<Vec<(String, String, AttributeValue)>, FixtureError> {
-        Ok(head().select_values(attribute, &input, set_values)?.into_iter()
+        Ok(head().select_values(attribute, &input, chosen_values)?.into_iter()
             .map(|(key, value)| (key.geometry_path.join("."), value.function.name, value.value))
             .collect())
     }

@@ -3,7 +3,7 @@ use common::attribute_value::FunctionValue;
 use common::dmx_plan::{PlannedChannel, PlannedValue, ValueLayer};
 use common::feature_catalog::ChannelKey;
 use common::fixture::{ChannelInUniverse, ChannelIndex, MAX_CHANNEL};
-use crate::fixture::dmx_values::ResolvedValue;
+use crate::fixture::dmx::ResolvedValue;
 use crate::fixture::fixture_type::{Channel, FixtureType, RelationKind};
 
 /// Everything about a fixture that is necessary to plan its output.
@@ -15,13 +15,13 @@ pub struct PlanInput<'a> {
     pub start_addresses: &'a BTreeMap<u32, ChannelInUniverse>,
     /// For a plan, these values decide which modes are active, and therefore which defaults are used. For a layer, they are
     /// the values of a single source, for example of a programmer.
-    pub set_values: &'a HashMap<ChannelKey, FunctionValue>,
+    pub chosen_values: &'a HashMap<ChannelKey, FunctionValue>,
 }
 
 /// Plans all channels of one fixture, in the same order as in the fixture type.
 impl From<PlanInput<'_>> for Vec<PlannedChannel> {
     fn from(input: PlanInput) -> Self {
-        input.fixture_type.resolve_values(input.set_values).into_iter().enumerate()
+        input.fixture_type.resolve_values(input.chosen_values).into_iter().enumerate()
             .map(|(index, resolved)| PlannedChannel {
                 addresses: input.fixture_type.channels[index].addresses(input.start_addresses),
                 default: input.plan_value(index, resolved.default),
@@ -35,7 +35,7 @@ impl From<PlanInput<'_>> for ValueLayer {
     fn from(input: PlanInput) -> Self {
         input.fixture_type.channels.iter().enumerate()
             .filter_map(|(index, channel)| {
-                let value = channel.set_value(input.set_values)?;
+                let value = channel.chosen_value(input.chosen_values)?;
                 Some((input.first_index + index, input.plan_value(index, value)))
             })
             .collect()
@@ -122,15 +122,15 @@ mod tests {
 
     fn plan_channels(
         fixture_type: &FixtureType, first_index: usize, start_addresses: &BTreeMap<u32, ChannelInUniverse>,
-        set_values: &HashMap<ChannelKey, FunctionValue>
+        chosen_values: &HashMap<ChannelKey, FunctionValue>
     ) -> Vec<PlannedChannel> {
-        PlanInput { fixture_type, first_index, start_addresses, set_values }.into()
+        PlanInput { fixture_type, first_index, start_addresses, chosen_values }.into()
     }
 
     fn plan_values(
-        fixture_type: &FixtureType, first_index: usize, set_values: &HashMap<ChannelKey, FunctionValue>
+        fixture_type: &FixtureType, first_index: usize, chosen_values: &HashMap<ChannelKey, FunctionValue>
     ) -> ValueLayer {
-        PlanInput { fixture_type, first_index, start_addresses: &BTreeMap::new(), set_values }.into()
+        PlanInput { fixture_type, first_index, start_addresses: &BTreeMap::new(), chosen_values }.into()
     }
 
     fn set(channel: &str, function: &str, percent: f64) -> HashMap<ChannelKey, FunctionValue> {
@@ -188,7 +188,7 @@ mod tests {
     }
 
     #[test]
-    fn layers_only_contain_set_values() {
+    fn layers_only_contain_chosen_values() {
         let layer = plan_values(&color_type(), 10, &set("Red", "Red", 100.0));
 
         assert_eq!(layer, HashMap::from([(10, PlannedValue { value: 999, range: 0..=999, masters: vec![11] })]));

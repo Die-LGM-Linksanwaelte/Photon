@@ -173,7 +173,7 @@ fn format_programmer(mut entries: Vec<ProgrammerEntry>) -> String {
     entries.sort_by(|left, right| {
         natural_cmp(&left.fixture, &right.fixture)
             .then_with(|| natural_cmp(&left.geometry, &right.geometry))
-            .then_with(|| left.function.cmp(&right.function))
+            .then_with(|| natural_cmp(&left.attribute, &right.attribute))
     });
 
     let mut output = "Your programmer:".to_string();
@@ -184,7 +184,7 @@ fn format_programmer(mut entries: Vec<ProgrammerEntry>) -> String {
             ValueState::SuppressedBy(owners) if owners.is_empty() => "suppressed, but the channel is free now".to_string(),
             ValueState::SuppressedBy(owners) => format!("suppressed by {}", display_names(owners).join(" and ")),
         };
-        output.push_str(&format!("\n{} {} ({}): {}, {state}", entry.fixture, entry.function, entry.geometry, entry.value));
+        output.push_str(&format!("\n{} {} ({}): {}, {state}", entry.fixture, entry.attribute, entry.geometry, entry.value));
     }
     output
 }

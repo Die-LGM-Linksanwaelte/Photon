@@ -65,7 +65,8 @@ pub struct ProgrammerEntry {
     pub fixture: String,
     /// The part of the fixture, for example `Base.Pixel 7`
     pub geometry: String,
-    pub function: String,
+    /// The name that is also used to set the value, for example `Gobo1`
+    pub attribute: String,
     pub value: String,
     pub state: ValueState,
 }

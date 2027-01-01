@@ -117,7 +117,7 @@ impl<'a> ValueLinks<'a> {
 
     /// Returns the indices of the channels.
     fn add_selected(&mut self, selected: Vec<(ChannelKey, FunctionValue)>) -> Vec<usize> {
-        let channels: Vec<usize> = selected.iter().filter_map(|(key, _)| self.index_of(key)).collect();
+        let channels: Vec<usize> = selected.iter().filter_map(|(key, _)| self.fixture_type.find_channel(key)).collect();
         self.values.extend(selected);
 
         for channel in &channels {
@@ -127,13 +127,8 @@ impl<'a> ValueLinks<'a> {
         channels
     }
 
-    fn index_of(&self, key: &ChannelKey) -> Option<usize> {
-        self.fixture_type.channels.iter()
-            .position(|channel| channel.name == key.name && channel.geometry_path == key.geometry_path)
-    }
-
     fn is_linked(&self, key: &ChannelKey) -> bool {
-        self.index_of(key).is_some_and(|channel| self.linked[channel])
+        self.fixture_type.find_channel(key).is_some_and(|channel| self.linked[channel])
     }
 
     /// Adds the current values of all channels that do something for the activation group at the moment.

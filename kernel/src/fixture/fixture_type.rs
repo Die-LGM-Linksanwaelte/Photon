@@ -9,6 +9,7 @@ mod feature_catalog;
 use std::fmt;
 use std::fmt::{Display, Formatter};
 use std::ops::RangeInclusive;
+use common::feature_catalog::{ChannelKey, FunctionKey};
 use common::physical_unit::PhysicalUnit;
 
 /// Everything the kernel needs to know about a device in one of its DMX modes. It doesn't depend on where the type comes
@@ -123,6 +124,22 @@ pub enum RelationKind {
 impl Display for FixtureType {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         if self.mode.is_empty() { f.write_str(&self.name) } else { write!(f, "{} ({})", self.name, self.mode) }
+    }
+}
+
+impl FixtureType {
+    /// Returns the index of a channel.
+    pub fn find_channel(&self, key: &ChannelKey) -> Option<usize> {
+        self.channels.iter()
+            .position(|channel| channel.name == key.name && channel.geometry_path == key.geometry_path)
+    }
+
+    /// Returns the name of the attribute that is controlled by a function.
+    pub fn attribute_name(&self, channel: &ChannelKey, function: &FunctionKey) -> Option<&str> {
+        let channel = &self.channels[self.find_channel(channel)?];
+        let function = channel.find_function(&function.logical_channel, &function.name)?;
+
+        channel.functions[function].attribute.map(|attribute| self.attributes[attribute].name.as_str())
     }
 }
 

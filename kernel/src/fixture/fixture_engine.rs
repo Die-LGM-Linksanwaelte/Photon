@@ -294,19 +294,22 @@ impl FixtureEngine {
         let Some(programmer) = self.programmers.get(owner) else { return Vec::new() };
 
         programmer.iter()
-            .filter_map(|(id, channel, value, is_suppressed)| Some(ProgrammerEntry {
-                fixture: self.patch.get(id)?.name.clone(),
-                geometry: channel.geometry_path.join("."),
-                function: value.function.name.clone(),
-                value: value.value.to_string(),
-                state: if programmer.live().is_none() {
-                    ValueState::Blind
-                } else if is_suppressed {
-                    ValueState::SuppressedBy(self.programmers.live_owner(id, channel).into_iter().collect())
-                } else {
-                    ValueState::Live
-                },
-            }))
+            .filter_map(|(id, channel, value, is_suppressed)| {
+                let fixture = self.patch.get(id)?;
+                Some(ProgrammerEntry {
+                    fixture: fixture.name.clone(),
+                    geometry: channel.geometry_path.join("."),
+                    attribute: fixture.fixture_type.attribute_name(channel, &value.function)?.to_string(),
+                    value: value.value.to_string(),
+                    state: if programmer.live().is_none() {
+                        ValueState::Blind
+                    } else if is_suppressed {
+                        ValueState::SuppressedBy(self.programmers.live_owner(id, channel).into_iter().collect())
+                    } else {
+                        ValueState::Live
+                    },
+                })
+            })
             .collect()
     }
 
@@ -659,7 +662,7 @@ mod tests {
 
         assert_eq!(engine.list_programmer(BEN), []);
         assert_eq!(engine.list_programmer(ANNA), [ProgrammerEntry {
-            fixture: "B".into(), geometry: "Base".into(), function: "Pan".into(), value: "50%".into(), state: ValueState::Live
+            fixture: "B".into(), geometry: "Base".into(), attribute: "Pan".into(), value: "50%".into(), state: ValueState::Live
         }]);
     }
 
@@ -748,6 +751,17 @@ mod tests {
         set_and_merge(&mut engine, ANNA, "Rotate", 100.0);
         // The mode keeps its function, so the rotation still fits
         assert_eq!(set_and_merge(&mut engine, ANNA, "Mode", 0.0), [(0, 255), (2, 128)]);
+    }
+
+    #[test]
+    fn programmers_list_attributes_instead_of_functions() {
+        let mut engine = engine_with_modes();
+        set_and_merge(&mut engine, ANNA, "Index", 100.0);
+
+        let mut attributes: Vec<_> = engine.list_programmer(ANNA).into_iter().map(|entry| entry.attribute).collect();
+        attributes.sort();
+        // The function of the mode is called "IndexMode"
+        assert_eq!(attributes, ["Index", "Mode"]);
     }
 
     #[test]

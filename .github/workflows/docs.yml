@@ -1,15 +1,22 @@
 name: Deploy Rust Docs
 
+# Publishes the docs of main on GitHub Pages. This needs "GitHub Actions" as the source in the
+# Pages settings of the repository.
 on:
+  workflow_dispatch:
   push:
     branches: [ "main" ]
 
+permissions:
+  contents: read
+
 jobs:
   docs:
+    name: Build docs
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -17,9 +24,36 @@ jobs:
       - name: Build docs
         run: cargo doc --no-deps
 
+      # For downloading the docs, for example to host them elsewhere.
       - name: Upload docs artifact
         uses: actions/upload-artifact@v4
         with:
           name: rust-docs
           path: target/doc/
           retention-days: 30
+
+      - name: Create start page
+        run: .github/scripts/docs-index.sh target/doc
+
+      - name: Upload for GitHub Pages
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: target/doc/
+
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: docs
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    concurrency:
+      group: pages
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - name: Deploy
+        id: deploy
+        uses: actions/deploy-pages@v4

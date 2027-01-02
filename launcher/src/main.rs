@@ -15,21 +15,21 @@ mod spawn_process;
 
 use crate::spawn_process::{spawn_gui, spawn_kernel};
 use common::logging::LogLevel::*;
-use common::logging::{FileSink, Logger, TerminalSink};
+use common::logging::{log_path, FileSink, Logger, TerminalSink, DEFAULT_MAX_ARCHIVED_LOGS};
 use common::r_log;
 use eframe::egui;
 use sysinfo::{ProcessesToUpdate, System};
 
 /// Application entry point for Photon Launcher.
 ///
-/// Sets up the global logger sinks (`/tmp/photon_launcher.log` and terminal stdout),
+/// Sets up the global logger sinks (`photon_launcher.log` in the global log folder and terminal stdout),
 /// configures the native window viewport options, and initializes the [`eframe`] event loop.
 ///
 /// # Errors
 ///
 /// Returns an [`eframe::Result`] if native window creation or event loop initialization fails.
 fn main() -> eframe::Result<()> {
-    Logger::global().add_sink(Box::new(FileSink::new("photon_launcher.log")));
+    Logger::global().add_sink(Box::new(FileSink::new(log_path("launcher.log"), DEFAULT_MAX_ARCHIVED_LOGS)));
     Logger::global().add_sink(Box::new(TerminalSink { cli_prompt: None }));
 
     let options = eframe::NativeOptions {

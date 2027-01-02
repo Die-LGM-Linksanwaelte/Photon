@@ -15,7 +15,7 @@ use std::io::{self, Write};
 use std::{env, thread};
 use std::time::Duration;
 use common::{r_debug_log, r_log};
-use common::logging::{FileSink, Logger, TerminalSink};
+use common::logging::{log_path, FileSink, Logger, TerminalSink, DEFAULT_MAX_ARCHIVED_LOGS};
 use common::logging::LogLevel::*;
 use interface::interfaces::dmx_output_loop;
 use crate::cli::run_command;
@@ -42,7 +42,7 @@ fn main() -> io::Result<()> {
     }
 
     Logger::global().add_sink(Box::new(TerminalSink {cli_prompt: Some("> ".into())}));
-    Logger::global().add_sink(Box::new(FileSink::new("kernel.log")));
+    Logger::global().add_sink(Box::new(FileSink::new(log_path("kernel.log"), DEFAULT_MAX_ARCHIVED_LOGS)));
 
     #[cfg(all(not(debug_assertions), not(test)))]
     disable_ctrl_c();

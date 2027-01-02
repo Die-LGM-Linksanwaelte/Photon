@@ -3,7 +3,7 @@
 fn android_main(app: winit::platform::android::activity::AndroidApp) {
     use crate::Gui;
     use common::logging::LogLevel::*;
-    use common::logging::{FileSink, Logger, TerminalSink};
+    use common::logging::{FileSink, Logger, TerminalSink, DEFAULT_MAX_ARCHIVED_LOGS};
     use common::r_log;
     use winit::platform::android::EventLoopBuilderExtAndroid;
 
@@ -11,7 +11,7 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
     if let Some(path) = &internal_data_path {
         let log_path = path.join("rektal_gui.log");
         if let Some(log_path) = log_path.to_str() {
-            Logger::global().add_sink(Box::new(FileSink::new(log_path)));
+            Logger::global().add_sink(Box::new(FileSink::new(log_path, DEFAULT_MAX_ARCHIVED_LOGS)));
         }
     }
     Logger::global().add_sink(Box::new(TerminalSink { cli_prompt: None }));

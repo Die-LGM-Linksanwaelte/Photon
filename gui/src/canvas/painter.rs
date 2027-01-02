@@ -50,9 +50,9 @@ impl Canvas {
             let x = origin.x + col as f32 * CELL_SIZE;
             if x >= canvas.min.x && x <= canvas.max.x {
                 let stroke = if col == 0 {
-                    egui::Stroke::new(1.5, c.border)
+                    egui::Stroke::new(1.5_f32, c.border)
                 } else {
-                    egui::Stroke::new(0.5, c.grid)
+                    egui::Stroke::new(0.5_f32, c.grid)
                 };
                 painter.line_segment(
                     [egui::pos2(x, canvas.min.y), egui::pos2(x, canvas.max.y)],
@@ -66,9 +66,9 @@ impl Canvas {
             let y = origin.y + row as f32 * CELL_SIZE;
             if y >= canvas.min.y && y <= canvas.max.y {
                 let stroke = if row == 0 {
-                    egui::Stroke::new(1.5, c.border)
+                    egui::Stroke::new(1.5_f32, c.border)
                 } else {
-                    egui::Stroke::new(0.5, c.grid)
+                    egui::Stroke::new(0.5_f32, c.grid)
                 };
                 painter.line_segment(
                     [egui::pos2(canvas.min.x, y), egui::pos2(canvas.max.x, y)],
@@ -91,15 +91,15 @@ impl Canvas {
         if let DragState::Selecting { start, current } = self.drag {
             let raw = egui::Rect::from_two_pos(start, current);
             painter.rect_filled(raw, 0.0, c.sel_fill);
-            painter.rect_stroke(raw, 0.0, egui::Stroke::new(1.0, c.sel_stroke));
+            painter.rect_stroke(raw, 0.0, egui::Stroke::new(1.0_f32, c.sel_stroke));
             let (c0, r0) = self.snap(start.min(current), canvas);
             let (c1, r1) = self.snap(start.max(current), canvas);
             let snapped = self.to_rect(c0, r0, (c1 + 1).saturating_sub(c0).max(1), (r1 + 1).saturating_sub(r0).max(1), canvas);
-            painter.rect_stroke(snapped, rounding, egui::Stroke::new(2.0, c.ghost_stroke));
+            painter.rect_stroke(snapped, rounding, egui::Stroke::new(2.0_f32, c.ghost_stroke));
         } else if let Some(region) = &self.pending_placement {
             let snapped = self.to_rect(region.col, region.row, region.col_span, region.row_span, canvas);
             painter.rect_filled(snapped, rounding, c.sel_fill);
-            painter.rect_stroke(snapped, rounding, egui::Stroke::new(2.0, c.ghost_stroke));
+            painter.rect_stroke(snapped, rounding, egui::Stroke::new(2.0_f32, c.ghost_stroke));
             painter.text(
                 snapped.center(),
                 egui::Align2::CENTER_CENTER,
@@ -123,7 +123,7 @@ impl Canvas {
                 let (nc, nr) = self.snap(current - offset + egui::vec2(CELL_SIZE * 0.5, CELL_SIZE * 0.5), canvas);
                 let g = self.to_rect(nc, nr, w.col_span, w.row_span, canvas);
                 painter.rect_filled(g, rounding, c.ghost_fill);
-                painter.rect_stroke(g, rounding, egui::Stroke::new(2.0, c.ghost_stroke));
+                painter.rect_stroke(g, rounding, egui::Stroke::new(2.0_f32, c.ghost_stroke));
             }
         }
     }
@@ -151,7 +151,7 @@ impl Canvas {
                 };
                 let g = self.to_rect(w.col, w.row, new_cs, new_rs, canvas);
                 painter.rect_filled(g, rounding, c.ghost_fill);
-                painter.rect_stroke(g, rounding, egui::Stroke::new(2.5, c.ghost_stroke));
+                painter.rect_stroke(g, rounding, egui::Stroke::new(2.5_f32, c.ghost_stroke));
                 painter.text(
                     g.center(),
                     egui::Align2::CENTER_CENTER,
@@ -221,7 +221,7 @@ impl Canvas {
         painter.rect_stroke(
             wr,
             rounding,
-            egui::Stroke::new(1.0, if is_resizing { c.border_act } else { c.border }),
+            egui::Stroke::new(1.0_f32, if is_resizing { c.border_act } else { c.border }),
         );
 
         if widget.is_corner_header() {
@@ -251,7 +251,7 @@ impl Canvas {
         painter.rect_stroke(
             hdr.shrink(1.0),
             egui::Rounding::same(3.0),
-            egui::Stroke::new(1.0, c.border),
+            egui::Stroke::new(1.0_f32, c.border),
         );
 
         // Draw the title and icon within the header cell.
@@ -307,7 +307,7 @@ impl Canvas {
 
         painter.line_segment(
             [egui::pos2(wr.min.x, wr.min.y + HEADER_H), egui::pos2(wr.max.x, wr.min.y + HEADER_H)],
-            egui::Stroke::new(1.0, c.border),
+            egui::Stroke::new(1.0_f32, c.border),
         );
     }
 

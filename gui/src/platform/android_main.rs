@@ -1,7 +1,10 @@
 #[cfg(target_os = "android")]
 #[no_mangle]
 fn android_main(app: winit::platform::android::activity::AndroidApp) {
+    use crate::Gui;
+    use common::logging::LogLevel::*;
     use common::logging::{FileSink, Logger, TerminalSink};
+    use common::r_log;
     use winit::platform::android::EventLoopBuilderExtAndroid;
 
     let internal_data_path = app.internal_data_path();

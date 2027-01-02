@@ -223,6 +223,8 @@ pub struct NativeActivityState {
     /// Set as soon as the Java main thread notifies us of an
     /// `onDestroyed` callback.
     pub destroyed: bool,
+    // TODO: currently never read; remove this `allow` once `redraw_needed` is actually used.
+    #[allow(dead_code)]
     pub redraw_needed: bool,
     pub pending_input_queue: *mut ndk_sys::AInputQueue,
     pub pending_window: Option<NativeWindow>,

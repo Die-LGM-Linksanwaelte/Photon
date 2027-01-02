@@ -46,6 +46,7 @@ impl Gui {
             tree: DockState::new(vec![Tab::Terminal(initial_terminal_panel)]),
             show_session_settings: false,
             show_connection_settings: false,
+            show_about: false,
             show_layout_browser: false,
             layout_manager: LayoutManagerWindow::new(),
             server_address: gui_config.last_ip_address.clone(),
@@ -160,6 +161,7 @@ impl eframe::App for Gui {
         self.draw_central_panel(ctx, is_active);
         self.draw_connection_settings(ctx);
         self.draw_session_settings(ctx);
+        self.draw_about(ctx);
         self.draw_canvas_placement_popup(ctx);
 
         self.layout_manager.show(ctx);

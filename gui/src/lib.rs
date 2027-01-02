@@ -59,6 +59,7 @@ pub struct Gui {
     pub tree: DockState<Tab>,
     pub show_session_settings: bool,
     pub show_connection_settings: bool,
+    pub show_about: bool,
     pub layout_manager: LayoutManagerWindow,
     pub show_layout_browser: bool,
     pub server_address: String,

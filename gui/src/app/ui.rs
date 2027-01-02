@@ -20,21 +20,6 @@ impl Gui {
         let previous_theme = self.gui_config.theme;
         egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
             egui::menu::bar(ui, |ui| {
-                ui.menu_button("Theme", |ui| {
-                    if ui
-                        .selectable_value(&mut self.gui_config.theme, eframe::Theme::Dark, "Dark")
-                        .clicked()
-                    {
-                        ui.close_menu();
-                    }
-                    if ui
-                        .selectable_value(&mut self.gui_config.theme, eframe::Theme::Light, "Light")
-                        .clicked()
-                    {
-                        ui.close_menu();
-                    }
-                });
-
                 ui.menu_button("Window", |ui| {
                     if ui.button("Terminal").clicked() {
                         let new_tab_id = self.next_tab_id;
@@ -203,6 +188,44 @@ impl Gui {
                         .clicked()
                     {
                         send_ui_event(UiEvent::ResetGuiLayout);
+                        ui.close_menu();
+                    }
+                });
+
+                ui.menu_button("Theme", |ui| {
+                    if ui
+                        .selectable_value(&mut self.gui_config.theme, eframe::Theme::Dark, "Dark")
+                        .clicked()
+                    {
+                        ui.close_menu();
+                    }
+                    if ui
+                        .selectable_value(&mut self.gui_config.theme, eframe::Theme::Light, "Light")
+                        .clicked()
+                    {
+                        ui.close_menu();
+                    }
+                });
+
+                ui.menu_button("Help", |ui| {
+                    if ui
+                        .button(format!(
+                            "{} Get Started",
+                            icons::regular::ARTICLE
+                        ))
+                        .clicked() {
+                        ctx.open_url(egui::OpenUrl::new_tab(
+                            "https://photon-wiki.lgm-linksanwaelte.de/",
+                        ));
+                        ui.close_menu();
+                    }
+                    if ui
+                        .button(format!(
+                            "{} About",
+                            icons::regular::QUESTION_MARK
+                        ))
+                        .clicked() {
+                        self.show_about = true;
                         ui.close_menu();
                     }
                 });
@@ -378,6 +401,99 @@ impl Gui {
                     });
             }
         });
+    }
+
+    /// Renders application, license, and third-party attribution information.
+    pub fn draw_about(&mut self, ctx: &egui::Context) {
+        let mut is_about_open = self.show_about;
+        let mut request_close = false;
+
+        if is_about_open {
+            egui::Window::new("About Photon")
+                .open(&mut is_about_open)
+                .collapsible(false)
+                .resizable([false, false])
+                .pivot(Align2::CENTER_CENTER)
+                .show(ctx, |ui| {
+                    ui.heading("Photon");
+                    ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
+                    ui.add_space(8.0);
+
+                    ui.label("Lighting control with a graphical interface, kernel, and Art-Net output.");
+                    ui.hyperlink_to(
+                        "Project repository",
+                        "https://github.com/Die-LGM-Linksanwaelte/Photon",
+                    );
+                    ui.hyperlink_to(
+                        "PHOTON Wiki",
+                        "https://photon-wiki.lgm-linksanwaelte.de/",
+                    );
+                    ui.hyperlink_to(
+                        "Rust documentation",
+                        "https://photon-doku.lgm-linksanwaelte.de/",
+                    );
+
+                    ui.separator();
+                    ui.heading("License");
+                    ui.label("Photon is licensed under the GNU General Public License v3.0.");
+                    ui.hyperlink_to(
+                        "GNU GPL v3",
+                        "https://github.com/Die-LGM-Linksanwaelte/Photon/blob/main/LICENSE",
+                    );
+
+                    ui.separator();
+                    ui.heading("Third-party notices");
+
+                    ui.label("The GUI uses egui-phosphor and the Phosphor icon set.");
+                    ui.horizontal(|ui| {
+                        ui.hyperlink_to(
+                            "egui-phosphor",
+                            "https://github.com/amPerl/egui-phosphor",
+                        );
+                        ui.label("-");
+                        ui.hyperlink_to(
+                            "Phosphor Icons",
+                            "https://phosphoricons.com/",
+                        );
+                        ui.label("(MIT OR Apache-2.0 / MIT)");
+                    });
+
+                    ui.add_space(8.0);
+                    ui.label("GDTF fixture data and GDTF Share API integration:");
+                    ui.hyperlink_to(
+                        "GDTF Share API documentation",
+                        "https://gdtf-share.com/help/developers/gdtf_share_dev/gdtf_share_api_1/index.html",
+                    );
+
+                    ui.add_space(4.0);
+                    let gdtf_image = img_crate::load_from_memory(include_bytes!(
+                        "../../assets/gdtf-logo.png"
+                    ))
+                    .expect("GDTF logo konnte nicht geladen werden")
+                    .into_rgba8();
+                    let gdtf_size = [gdtf_image.width() as usize, gdtf_image.height() as usize];
+                    let gdtf_texture = ctx.load_texture(
+                        "gdtf-logo",
+                        egui::ColorImage::from_rgba_unmultiplied(gdtf_size, &gdtf_image),
+                        egui::TextureOptions::LINEAR,
+                    );
+                    ui.add(egui::Image::new(&gdtf_texture).fit_to_exact_size(vec2(180.0, 180.0)));
+                    ui.label(
+                        egui::RichText::new("Powered by GDTF")
+                            .strong(),
+                    );
+
+                    ui.add_space(8.0);
+                    if ui.button("Close").clicked() {
+                        request_close = true;
+                    }
+                });
+        }
+
+        if request_close {
+            is_about_open = false;
+        }
+        self.show_about = is_about_open;
     }
 
     /// Renders the modal window for configuring server IP address and triggering connections.

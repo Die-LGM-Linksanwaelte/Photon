@@ -1,5 +1,14 @@
 # Third-party notices
 
+## GDTF and GDTF Share
+
+Photon uses GDTF fixture data and integrates with the
+[GDTF Share API](https://gdtf-share.com/help/developers/gdtf_share_dev/gdtf_share_api_1/index.html).
+
+[![GDTF & MVR Logo](https://gdtf-share.com/help/developers/gdtf_share_dev/gdtf_share_api_1/media/gdtf.svg?lightbox=false)](https://www.gdtf-share.com/)
+
+**Powered by GDTF**
+
 ## egui-phosphor
 
 The GUI uses `egui-phosphor` to provide the Phosphor icon set.

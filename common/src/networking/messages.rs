@@ -3,10 +3,16 @@ use std::fmt::Formatter;
 use serde::{Deserialize, Serialize};
 use crate::logging::LogLevel;
 use crate::cli_actions::{CliAction, CliActionResponse};
+use crate::networking::fetch_objects::{FetchPayload, FetchTopic};
+use crate::networking::import_objects::{ImportRequest, ImportResult};
 use crate::networking::subscription_objects::{SubscribeTopic, UpdateMode, TopicPayload};
 
 /// Unique identifier for an active client session.
 pub type SessionID = u64;
+
+/// Chosen by the client for each request that gets an answer. The kernel returns it unchanged, so the client knows
+/// which answer belongs to which request.
+pub type ResponseID = u32;
 
 /// Initial payload sent by a client upon connecting to verify compatibility.
 #[derive(Serialize, Deserialize, Debug)]
@@ -58,16 +64,29 @@ pub enum TcpClientMessage {
         topic: SubscribeTopic,
     },
 
+    /// Requests data once, without subscribing to it. The answer is a [`FetchResult`](TcpServerMessage::FetchResult).
+    Fetch {
+        topic: FetchTopic,
+        response_id: ResponseID
+    },
+
+    /// Imports something into the kernel. The answer is an [`ImportFinished`](TcpServerMessage::ImportFinished), which
+    /// can take a while.
+    Import {
+        request: ImportRequest,
+        response_id: ResponseID
+    },
+
     /// Submits a raw CLI string for the server to parse and execute.
     ExecuteCommand {
         command: String,
-        response_id: u32
+        response_id: ResponseID
     },
 
     /// Submits a pre-parsed, structured CLI action directly.
     ExecuteImplicitCommand {
         command: CliAction,
-        response_id: u32
+        response_id: ResponseID
     },
 
     /// Requests exclusive editing rights for a specific engine resource.
@@ -108,17 +127,40 @@ pub enum TcpServerMessage {
     /// Contains the text and log level output of a standard string command execution.
     CommandOutput {
         answer: (LogLevel, String),
-        response_id: u32
+        response_id: ResponseID
     },
     /// Contains the structured response of an implicit (pre-parsed) command execution.
     ImplicitCommandOutput {
         answer: CliActionResponse,
-        response_id: u32
+        response_id: ResponseID
+    },
+
+    /// Contains the result of an [`Import`](TcpClientMessage::Import), or the reason why it failed.
+    ImportFinished {
+        result: Result<ImportResult, String>,
+        response_id: ResponseID
+    },
+
+    /// Contains the data requested by a [`Fetch`](TcpClientMessage::Fetch), or the reason why it isn't available.
+    FetchResult {
+        result: Result<FetchPayload, String>,
+        response_id: ResponseID
     },
 
     /// Broadcasts new state data for a subscribed topic.
     TopicUpdate {
         data: TopicPayload,
+    },
+
+    /// Informs the client that another user has taken channels from its programmer. Its values are still there, but
+    /// they are suppressed now.
+    ValuesTaken {
+        /// A fixture or one of its subfixtures, for example `LedBar1.Pixel 5`.
+        fixture: String,
+        /// The activation group or attribute, or `None` for everything.
+        name: Option<String>,
+        /// The name of the other user.
+        by: String,
     },
 
     /// Grants the client exclusive edit access to a resource, providing its current state.
@@ -149,7 +191,8 @@ pub enum EditableResource {
 }
 
 //This is only Temporarily here, will be moved to a different location once this location is programmed
-//Also, Interface may not belong here, that's why ist commented out, since it should be handled differently than the GUIs
+//Also, Interface may not belong here, that's why ist commented out, since it should be handled differently than the
+//GUIs
 /// Defines the permission level and operational scope of a connected user.
 #[derive(Serialize, Deserialize, Debug, Copy, Clone, PartialEq)]
 pub enum UserRole {

@@ -7,7 +7,7 @@
 #[cfg(not(target_os = "android"))]
 use common::logging::LogLevel::*;
 #[cfg(not(target_os = "android"))]
-use common::logging::{FileSink, Logger, TerminalSink};
+use common::logging::{log_path, FileSink, Logger, TerminalSink, DEFAULT_MAX_ARCHIVED_LOGS};
 #[cfg(not(target_os = "android"))]
 use common::r_log;
 #[cfg(not(target_os = "android"))]
@@ -21,10 +21,7 @@ use gui::Gui;
 /// and starts the `eframe` event loop with [`Gui`].
 #[cfg(not(target_os = "android"))]
 fn main() -> eframe::Result<()> {
-    let log_path = std::env::temp_dir().join("photon_gui.log");
-    Logger::global().add_sink(Box::new(FileSink::new(
-        log_path.to_str().unwrap_or("/tmp/photon_gui.log"),
-    )));
+    Logger::global().add_sink(Box::new(FileSink::new(log_path("gui.log"), DEFAULT_MAX_ARCHIVED_LOGS)));
     Logger::global().add_sink(Box::new(TerminalSink { cli_prompt: None }));
 
     let icon = {

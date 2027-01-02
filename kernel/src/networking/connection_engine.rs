@@ -1,55 +1,118 @@
-use std::collections::HashMap;
-use std::sync::{LazyLock, RwLock};
-use std::sync::atomic::AtomicU64;
+use std::collections::{HashMap, HashSet};
+use std::sync::{LazyLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::sync::mpsc::Sender;
 use common::logging::LogLevel::*;
-use common::networking::messages::{TcpServerMessage, UserRole, SessionID};
-use common::networking::messages::TcpServerMessage::ShutdownAnnouncement;
-use common::networking::subscription_objects::{SubscribeTopic, UpdateMode};
-use common::r_log;
+use common::networking::messages::{SessionID, TcpServerMessage, UserRole};
+use common::networking::subscription_objects::SubscribeTopic;
+use common::{r_debug_log, r_log};
+use crate::fixture::TakenNotice;
+use crate::user::User;
 
 /// Unique identifier for an active physical TCP connection.
-///
-/// **Note:** If this type is changed (e.g., to `u32`), [`NEXT_CONNECTION_ID`]
-/// must be updated to the corresponding atomic type (e.g., `AtomicU32`).
-pub(super) type ConnectionID = u64;
-/// Thread-safe atomic counter used to generate unique [`ConnectionID`]s for incoming clients.
-pub(super) static NEXT_CONNECTION_ID: AtomicU64 = AtomicU64::new(1);
+pub type ConnectionID = u64;
+
+/// A physical TCP connection to a client.
+#[derive(Debug, Clone)]
+pub struct Connection {
+    pub id: ConnectionID,
+    /// Queues messages for the write thread of the connection.
+    pub sender: Sender<TcpServerMessage>,
+}
+
+impl Connection {
+    /// Sends a message to the client. It is lost if the connection has just ended, which can happen at any time.
+    pub fn send(&self, message: TcpServerMessage) {
+        if let Err(e) = self.sender.send(message) {
+            r_debug_log!(Warning, "[Conn {}] Message is lost, because the connection has ended: {}", self.id, e);
+        }
+    }
+}
+
+/// All sessions by their token, also those without a connection
+pub type Sessions = HashMap<SessionID, ClientSession>;
 
 /// The central, globally accessible repository of all authenticated client sessions.
 /// Maps a unique [`SessionID`] to its corresponding [`ClientSession`].
-pub(super) static SERVER_STATE: LazyLock<RwLock<HashMap<SessionID, ClientSession>>> =
-    LazyLock::new(|| RwLock::new(HashMap::new()));
+static SESSIONS: LazyLock<RwLock<Sessions>> = LazyLock::new(RwLock::default);
 
 /// Represents an authenticated user session within the server.
 ///
 /// A session persists even if the physical connection drops, allowing clients to
 /// seamlessly reconnect and resume their subscriptions and privileges without logging in again.
-pub(super) struct ClientSession {
+pub struct ClientSession {
     /// The display name of the authenticated user.
-    pub _user_name: String,
+    pub user_name: String,
     /// The permission level and operational scope assigned to this user.
-    pub _user_role: UserRole,
-
-    /// The active communication channel to the client, if currently connected.
-    /// Stores the `mpsc::Sender` for dispatching network messages and the physical [`ConnectionID`].
-    pub active_connection: Option<(Sender<TcpServerMessage>, ConnectionID)>,
-    /// A list of engine state topics this session is currently subscribed to.
-    pub subscriptions: Vec<(SubscribeTopic, UpdateMode)>,
-    
+    pub user_role: UserRole,
+    /// The connection to the client, if it is currently connected.
+    pub active_connection: Option<Connection>,
+    /// The topics this session is currently subscribed to.
+    pub subscriptions: HashSet<SubscribeTopic>,
 }
 
-/// Broadcasts a graceful shutdown announcement to all currently connected clients.
-///
-/// Iterates through the global [`SERVER_STATE`] and attempts to dispatch a
-/// `ShutdownAnnouncement` message via every active connection channel.
-pub fn announce_shutdown() {
-    let server_state = SERVER_STATE.read().unwrap();
-    for connection in server_state.values() {
-        if let Some((channel,connection_id)) = connection.active_connection.as_ref() {
-            if let Err(e) = channel.send(ShutdownAnnouncement) {
-                r_log!(Error,"[Conn {}] Error sending Shutdown-Announcement to channel: {}", connection_id, e);
+impl ClientSession {
+    /// Creates a session without subscriptions.
+    pub fn new(user_name: String, user_role: UserRole, connection: Connection) -> Self {
+        Self { user_name, user_role, active_connection: Some(connection), subscriptions: HashSet::new() }
+    }
+
+    pub fn is_connected(&self) -> bool {
+        self.active_connection.is_some()
+    }
+
+    /// Sends a message to the client if it is currently connected.
+    pub fn send(&self, message: TcpServerMessage) {
+        if let Some(connection) = &self.active_connection {
+            connection.send(message);
+        }
+    }
+}
+
+#[cfg(test)]
+impl ClientSession {
+    /// Creates a session whose messages are lost.
+    pub fn new_test(user_name: &str, user_role: UserRole, is_connected: bool) -> Self {
+        let connection = Connection { id: 1, sender: std::sync::mpsc::channel().0 };
+        let active_connection = is_connected.then_some(connection);
+
+        Self { user_name: user_name.into(), user_role, active_connection, subscriptions: HashSet::new() }
+    }
+}
+
+/// Returns all sessions. They can't be changed until the result is dropped.
+pub fn sessions() -> RwLockReadGuard<'static, Sessions> {
+    SESSIONS.read().unwrap()
+}
+
+/// Returns all sessions to change them. Nobody else can use them until the result is dropped.
+pub(super) fn sessions_mut() -> RwLockWriteGuard<'static, Sessions> {
+    SESSIONS.write().unwrap()
+}
+
+/// Tells a user that somebody else has taken channels from them. Users without a connection don't get the message.
+pub fn notify_taken(notice: TakenNotice) {
+    let sessions = sessions();
+    let by = notice.by.display_name(&sessions);
+
+    match notice.to {
+        User::Console => {
+            let scope = notice.scope.map_or(String::new(), |scope| format!("{scope} of "));
+            r_log!(
+                Warning, "{} has taken {}{} from the kernel console, its values are suppressed now",
+                by, scope, notice.fixture
+            );
+        }
+        User::Session(token) => {
+            if let Some(session) = sessions.get(&token) {
+                session.send(TcpServerMessage::ValuesTaken { fixture: notice.fixture, name: notice.scope, by });
             }
         }
+    }
+}
+
+/// Tells all connected clients that the kernel is shutting down.
+pub fn announce_shutdown() {
+    for session in sessions().values() {
+        session.send(TcpServerMessage::ShutdownAnnouncement);
     }
 }

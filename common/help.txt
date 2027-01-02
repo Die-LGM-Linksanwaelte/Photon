@@ -2,79 +2,164 @@ COMMANDS:
   help
       Displays this help overview.
 
-  new <type_name> <property> <channel> [<property> <channel> ...]
-      Defines a new fixture type template with the specified channel mappings.
-      
+  new <type_name> <attribute> <channel> [<attribute> <channel> ...]
+      Defines a simple fixture type for a device without a GDTF.
+
       Parameters:
         <type_name>   Name of the fixture type (e.g. "rgb_par", "spot")
-        <property>    Property name (see PROPERTIES below)
+        <attribute>   What the channel controls. Every name is allowed (e.g. Pan, Dimmer, red)
         <channel>     Relative channel offset (0-based)
-        
+
       Fine Channels (16-bit / 32-bit):
-        Append '_f' or '_f1', '_f2', '_f3' to the property name.
+        Append '_f' or '_f1', '_f2', '_f3' to the attribute name.
         (The coarse channel must be defined before its fine channel!)
-        Example: new head pan 0 pan_f 1 tilt 2 tilt_f 3 dimmer 4
+        Example: new head Pan 0 Pan_f 1 Tilt 2 Tilt_f 3 Dimmer 4
 
   add <name> <fixture_type> <universe.start_channel>
-      Creates an instance of a fixture and patches it to a DMX universe.
-      
-      Parameters:
-        <name>            Unique fixture identifier (e.g. "spot1")
-        <fixture_type>    Name of an existing fixture type created via 'new'
-        <universe>        DMX universe index (0-based: 0, 1, ...)
-        
-      Example: add spot1 rgb_par 0.0
+  add <name> <gdtf> <mode> <universe.start_channel> [<universe.start_channel> ...]
+      Creates a fixture and patches it to a DMX universe.
 
-  set <name> <property> <value>
-      Sets the value of a property on a fixture.
-      
       Parameters:
-        <name>        Fixture name
-        <property>    Target property (e.g. "dimmer", "red", "pan")
-        <value>       Value (supports percentage, hexadecimal, or raw integer)
-        
+        <name>            Unique name of the fixture without a dot (e.g. "spot1")
+        <fixture_type>    Name of a fixture type created via 'new'
+        <gdtf>            Name of an imported GDTF, with or without its manufacturer, or the start of its hash
+        <mode>            Name of a DMX mode of the GDTF
+        <universe>        DMX universe index (0-based: 0, 1, ...)
+        Devices with multiple DMX breaks need a start address for each of them.
+
       Examples:
-        set spot1 dimmer 100%
-        set spot1 red #FF
-        set spot1 pan 32768
+        add spot1 rgb_par 0.0
+        add spot2 "Robin Spot" "Mode 1" 0.20
+
+  move <name> <universe.start_channel> [<universe.start_channel> ...]
+      Moves a fixture to another start address.
+
+  remove <name>
+      Removes a fixture and all of its values. Everything that is attached to it stays, and is attached to its parent
+      instead.
+
+  grouping <name>
+      Creates a fixture without channels that only contains other fixtures, for example a truss.
+
+  attach <name> <parent>
+      Attaches a fixture to another fixture or a grouping. It keeps its own name. Groupings can contain other groupings,
+      so 'set', 'take' and 'clear' can be used for all of them at once, see GROUPINGS below.
+
+      Example: attach spot1 truss1
+
+  detach <name>
+      Detaches a fixture from its parent.
+
+  set <name> <attribute> <value>
+      Sets an attribute of a fixture in your programmer. Other users have their own programmer.
+
+      Parameters:
+        <name>        Name of a fixture, subfixture or grouping, see SUBFIXTURES and GROUPINGS below
+        <attribute>   Name of the attribute, regardless of upper and lower case (e.g. Dimmer, Pan, Gobo1)
+        <value>       See VALUE FORMATS below
+
+      Examples:
+        set spot1 Dimmer 100%
+        set spot1 Pan 45
+        set spot1 Gobo1 "Gobo 3"
+        set spot1 Gobo1SelectShake "Gobo 3" 80%
+        set "bar1.Pixel 5" Dimmer 50%
+
+      Needed modes are set too, for example the one for a gobo rotation. Your values that don't exist in the new mode are
+      removed. Attributes that belong together also get into your programmer with their current value, for example Tilt
+      together with Pan.
+      If another connected user has the channel, your value is suppressed: It is saved, but has no effect.
+
+  take <name> [<attribute>|<activation_group>]
+      Takes channels from another user. Your suppressed values become live, or you get the value of the other user
+      if you have none. The other user is informed, and their values are suppressed.
+      Everything that belongs together is taken at once, for example Tilt together with Pan.
+
+      Examples:
+        take spot1
+        take spot1 Pan
+        take "bar1.Pixel 5"
+
+  programmer
+      Lists all values in your programmer, and whether they are live, blind or suppressed.
+
+  blind
+      Disconnects your whole programmer from the output, for example to prepare something. Other users can use its
+      channels meanwhile. Your live values disappear from the stage.
+
+  live
+      Ends 'blind', and makes suppressed values live if their channel is free again. Values stay suppressed if another
+      user has the channel.
+
+  adopt [<user_name>]
+      Moves the values of all disconnected users to your programmer, for example after your own client has crashed.
+      With a name, only the values of the user with this name.
+
+  clear [<name>] [<attribute>|<activation_group>]
+      Removes all values from your programmer, or only the ones of a fixture or attribute. Everything that belongs
+      together is removed at once, like for 'take'.
+
+      Examples:
+        clear
+        clear spot1
+        clear spot1 Pan
+        clear "bar1.Pixel 5"
 
   type <fixture_name>
-      Prints the fixture type of an existing fixture.
+      Prints the fixture type of an existing fixture, and its subfixtures.
       
       Example: type spot1
 
   list_fixtures
-      Lists fixtures ordered by type and name, with each fixture's universe.start_channel address.
+      Lists fixtures ordered by type and name, with their universe.start_channel addresses and what they are attached to.
+
+  import gdtf <rid_or_path>
+      Imports a GDTF, so it is available in all projects. Only possible in the kernel console.
+
+      Parameters:
+        <rid_or_path>   Revision ID on GDTF-Share, or the path of a .gdtf file
+
+      Examples:
+        import gdtf 12345
+        import gdtf /home/user/Robe Pointe.gdtf
+
+  list_gdtfs
+      Lists all imported GDTFs with their manufacturer, name, newest revision, revision ID and the start of their hash.
+
+  exit [save|discard]
+      Shuts down the kernel. Only possible in the kernel console.
+
+Names with spaces need quotes, for example "Robin Spot".
+
+--------------------------------------------------------------------------------
+SUBFIXTURES:
+  Parts of a fixture that have the same attributes, for example pixels or multiple heads, can be used on their own with
+  <fixture>.<subfixture> (e.g. "bar1.Pixel 5"). Use 'type' to list them. 'set', 'take' and 'clear' support them.
+
+  An attribute always means the closest part that has it:
+     1. The fixture or subfixture itself. 'set bar1 Dimmer' doesn't change the pixels if the bar has its own dimmer.
+     2. The subfixtures inside of it. 'set bar1 Red' changes all pixels.
+     3. Whatever contains it. 'set "bar1.Pixel 5" Zoom' changes the zoom of the whole bar.
+
+--------------------------------------------------------------------------------
+GROUPINGS:
+  If a fixture or grouping doesn't have an attribute, the closest fixtures that are attached to it are used instead, over
+  any number of levels. 'set truss1 Dimmer 50%' changes the dimmer of every fixture on the truss. Fixtures without the
+  attribute or the named value are skipped. Attached fixtures never change their parent.
+
+  'take' and 'clear' without an attribute include everything that is attached.
 
 --------------------------------------------------------------------------------
 VALUE FORMATS (<value>):
   1. Percentage:
-     0% to 100% (e.g. '50%', '100%', '33.3%')
-     Automatically scaled to the full 32-bit value range.
+     0% to 100% of what the attribute can do (e.g. '50%', '100%', '33.3%')
 
-  2. Hexadecimal (prefixed with '#', underscores '_' allowed for readability):
-     #XX       (2 digits, e.g. #FF -> scaled to 32-bit)
-     #XXXX     (4 digits, e.g. #FFFF)
-     #XXXXXX   (6 digits, e.g. #FF0000 -> 24-bit RGB)
-     #XXXXXXXX (8 digits, 32-bit raw value)
+  2. Number:
+     In the unit of the attribute (e.g. '45' or '-12.5' are degrees for Pan).
+     The same as a percentage if the device doesn't define a unit for it.
 
-  3. Integer:
-     Decimal number ranging from 0 to 4294967295 (u32::MAX).
-
---------------------------------------------------------------------------------
-SUPPORTED PROPERTIES (<property>):
-  Color Channels (only ONE color model is allowed per fixture type):
-    RGB:  red, green, blue
-    CMY:  cyan, magenta, yellow
-    HSV:  hue, saturation, value
-
-  Standard Properties:
-    dimmer, shutter, strobe, speed, uv
-    pan, tilt
-    zoom, focus, frost
-    prism, prism-rotation, prism-index
-    gobo, gobo-rotation, gobo-wheel-rotation, gobo-wheel-speed
-    fog-intensity, fog-fan-speed
-
-  Custom Properties:
-    other_<name> (e.g. other_macro)
+  3. Name:
+     A named value of the attribute (e.g. Open, "Gobo 3"). An unknown name lists all available ones.
+     Names that are numbers need quotes (e.g. "3").
+     The middle of the named range is used. A percentage after the name selects another position in it, for example
+     the speed of a gobo shake (e.g. "Gobo 3" 80%).

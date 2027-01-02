@@ -1,68 +1,74 @@
-use std::io::{Read, Write};
+use std::io;
+use std::io::ErrorKind;
 use std::net::{Shutdown, TcpListener, TcpStream};
-use std::thread;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
-use std::sync::mpsc::{Receiver,Sender};
+use std::sync::mpsc::Receiver;
+use std::thread;
 use std::time::Duration;
-use rand::{RngExt};
-use common::{r_log, r_debug_log};
+use common::{r_debug_log, r_log};
 use common::logging::LogLevel::*;
-use common::networking::messages::{HandshakeRequest, HandshakeResponse, SessionID, TcpClientMessage, TcpServerMessage};
-use common::networking::messages::TcpServerMessage::{CommandOutput, ImplicitCommandOutput, LogoutOk};
-use common::networking::subscription_objects::UpdateMode;
-use crate::networking::connection_engine::{ClientSession, ConnectionID, NEXT_CONNECTION_ID, SERVER_STATE};
-use crate::networking::subscriptions::add_subscription;
-use crate::cli::run_command;
-use crate::cli::execute_implicit_cli_action;
+use common::networking::message_io::{read_message, write_message};
+use common::networking::messages::{SessionID, TcpClientMessage, TcpServerMessage};
+use common::networking::subscription_objects::SubscribeTopic;
+use crate::networking::connection_engine::{sessions_mut, Connection, ConnectionID};
+use crate::networking::handshake::{check_version_compatibility, HandshakeError};
+use crate::networking::request_handling::handle_message;
+use crate::networking::subscriptions::notify_changed;
+
+/// Maximum size in bytes of a message from a client that is not logged in, including the handshake.
+pub(super) const MAX_MESSAGE_SIZE_LOGGED_OUT: usize = 4 * 1024;
+
+/// Maximum size in bytes of a message from a logged-in client. Has to be large enough for a whole GDTF file.
+const MAX_MESSAGE_SIZE_LOGGED_IN: usize = 256 * 1024 * 1024;
+
+/// Thread-safe atomic counter used to generate unique [`ConnectionID`]s for incoming clients.
+static NEXT_CONNECTION_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Binds the TCP server socket to the specified port and spawns the main incoming connection listener loop.
 ///
 /// If binding fails (e.g., because another instance is already running), an error is logged and the process exits.
-/// Every accepted connection is assigned a unique [`ConnectionID`] and dispatched to its own dedicated worker thread.
 ///
 /// # Arguments
 ///
 /// * `port` - The network port number on which the server should listen for incoming client connections.
 pub fn activate_socket(port: u16) {
-    let address = format!("0.0.0.0:{}", port);
-    let listener = match TcpListener::bind(&address) {
-        Ok(l) => l,
-        Err(e) => {
-            r_log!(Error,"CRITICAL: Failed to bind TCP socket on address {}. Is another kernel instance already \
-                    running? To change port, use --port [port]. OS Error: {}",address, e);
-            // Give the Logger time to do its thing
-            thread::sleep(Duration::from_millis(50));
-            std::process::exit(1);
-        }
-    };
-
-    r_log!(Info,"Listening on {} for Clients", listener.local_addr().unwrap());
-
-    thread::spawn(move|| {
-        for stream in listener.incoming() {
-            match stream {
-                Ok(stream) => {
-                    let connection_id = NEXT_CONNECTION_ID.fetch_add(1, Ordering::Relaxed);
-                    r_log!(SuccessEvent,"[Conn {}] New client connected: {}",
-                        connection_id, stream.peer_addr().unwrap());
-
-                    thread::spawn(move || {
-                        handle_client(stream, connection_id);
-                    });
-                }
-                Err(e) => {
-                    r_log!(Error,"Got error trying to establish connection : {}", e);
-                }
-            }
-        }
+    let address = format!("0.0.0.0:{port}");
+    let listener = TcpListener::bind(&address).unwrap_or_else(|e| {
+        r_log!(
+            Error,
+            "CRITICAL: Failed to bind TCP socket on address {}. Is another kernel instance already running? \
+            To change port, use --port [port]. OS Error: {}",
+            address, e
+        );
+        // Give the Logger time to do its thing
+        thread::sleep(Duration::from_millis(50));
+        std::process::exit(1);
     });
+
+    r_log!(Info, "Listening on {} for Clients", listener.local_addr().unwrap());
+    thread::spawn(move || accept_clients(listener));
+}
+
+/// Gives every new client a unique [`ConnectionID`] and its own worker thread.
+fn accept_clients(listener: TcpListener) {
+    for stream in listener.incoming() {
+        match stream {
+            Ok(stream) => {
+                let connection_id = NEXT_CONNECTION_ID.fetch_add(1, Ordering::Relaxed);
+                let address = stream.peer_addr().unwrap();
+                r_log!(SuccessEvent, "[Conn {}] New client connected: {}", connection_id, address);
+
+                thread::spawn(move || handle_client(stream, connection_id));
+            }
+            Err(e) => r_log!(Error, "Got error trying to establish connection : {}", e),
+        }
+    }
 }
 
 /// Orchestrates the lifecycle of an individual client connection.
 ///
-/// Performs the initial protocol handshake and version compatibility check, establishes
-/// independent channels for asynchronous communication, and spawns parallel reader and writer
+/// Performs the initial protocol handshake and version compatibility check, and runs parallel reader and writer
 /// threads for the stream.
 ///
 /// # Arguments
@@ -70,425 +76,424 @@ pub fn activate_socket(port: u16) {
 /// * `stream`        - The active `TcpStream` associated with the connected client.
 /// * `connection_id` - The unique identifier assigned to this physical connection.
 fn handle_client(mut stream: TcpStream, connection_id: ConnectionID) {
+    // Otherwise TCP holds back small messages until the client has confirmed the previous one, which can take 40 ms
+    if let Err(e) = stream.set_nodelay(true) {
+        r_log!(Warning, "[Conn {}] Messages can be delayed, because TCP_NODELAY can't be set: {}", connection_id, e);
+    }
 
     match check_version_compatibility(&mut stream) {
+        Ok(()) => r_log!(Info, "[Conn {}] Versions match. Handshake completed.", connection_id),
         Err(HandshakeError::InvalidData(e)) => {
-            r_log!(Error,"[Conn {}] Handshake Error: {}. Connection Closed.", connection_id, e);
+            r_log!(Error, "[Conn {}] Handshake Error: {}. Connection Closed.", connection_id, e);
             return;
         }
-
-        Err(HandshakeError::VersionMismatch {client_version, server_version}) => {
-            r_log!(Warning,"[Conn {}] Version Mismatch: Client: {}, Server: {}. Connection Closed",
-                     connection_id, client_version, server_version);
+        Err(HandshakeError::VersionMismatch { client_version, server_version }) => {
+            r_log!(
+                Warning, "[Conn {}] Version Mismatch: Client: {}, Server: {}. Connection Closed",
+                connection_id, client_version, server_version
+            );
             return;
-        }
-
-        Ok(()) => {
-            r_log!(Info,"[Conn {}] Versions match. Handshake completed.", connection_id);
         }
     }
 
-    let (tx_channel, rx_channel) = mpsc::channel::<TcpServerMessage>();
+    let (sender, receiver) = mpsc::channel();
     let write_stream = stream.try_clone().unwrap();
+    thread::spawn(move || send_messages(receiver, write_stream, connection_id));
 
-    thread::spawn(move|| {
-        write_thread(rx_channel, write_stream, connection_id);
-    });
-
-
-    read_thread(&mut stream, connection_id, &tx_channel);
-
+    receive_messages(&mut stream, &Connection { id: connection_id, sender });
 }
 
-/// Represents possible errors that can occur during the client handshake phase.
-enum HandshakeError {
-    VersionMismatch {
-        server_version: String,
-        client_version: String,
-    },
-    InvalidData(String),
-}
-
-/// Validates the initial handshake packet sent by a newly connected client.
-///
-/// Verifies the custom magic string protocol identifier, deserializes the client's version details,
-/// compares the protocol hash against the running server version, and transmits the appropriate
-/// [`HandshakeResponse`] back across the stream.
+/// Receives and handles the messages of a client until the connection ends. The session stays available afterwards, so
+/// the client can resume it.
 ///
 /// # Arguments
 ///
-/// * `stream` - A mutable reference to the client's `TcpStream`.
-fn check_version_compatibility(stream: &mut TcpStream) -> Result<(), HandshakeError> {
-    let mut len_buffer = [0u8; 4];
-    let mut buffer = match stream.read_exact(&mut len_buffer) {
-        Ok(_) => {
-            let msg_len = u32::from_be_bytes(len_buffer) as usize;
-            vec![0u8; msg_len]
-        },
-        Err(e) => {
-            return Err(HandshakeError::InvalidData(format!("Len-Read Error: {}", e)));
-        }
-    };
-
-    let bytes = match stream.read_exact(&mut buffer) {
-        Err(e) => {
-            return Err(HandshakeError::InvalidData(format!("Read Error: {}", e)));
-        }
-        Ok(_) => buffer
-    };
-
-    match bincode::deserialize::<HandshakeRequest>(&bytes) {
-        Ok(request) => {
-            if request.magic_string != "PHOTON" {
-                return Err(HandshakeError::InvalidData("Wrong magic string. Client is not a Photon client".into()));
-            }
-
-            let (server_hash, server_version) = common::networking::messages::get_protocol_version();
-
-            if request.protocol_hash != server_hash {
-                let response = HandshakeResponse::Mismatch {
-                    server_version: server_version.clone(),
-                };
-
-                let payload = bincode::serialize(&response).unwrap();
-                let len = payload.len() as u32;
-
-                stream.write_all(&len.to_be_bytes()).unwrap();
-                stream.write_all(&payload).unwrap();
-
-                Err(HandshakeError::VersionMismatch {
-                    server_version,
-                    client_version: request.client_version
-                })
-            } else {
-                let response = HandshakeResponse::Ok;
-                let payload = bincode::serialize(&response).unwrap();
-                let len = payload.len() as u32;
-                stream.write_all(&len.to_be_bytes()).unwrap();
-                stream.write_all(&payload).unwrap();
-
-                Ok(())
-            }
-
-        }
-        Err(_) => Err(HandshakeError::InvalidData("Couldnt deserialize handshake".into())),
-    }
-
-}
-
-/// Continuously reads, deserializes, and processes incoming messages from an active client connection.
-///
-/// Handles session authorization enforcement, delegates requests to appropriate message handlers,
-/// and performs cleanup operations (updating session status to sleeping) when the client disconnects.
-///
-/// # Arguments
-///
-/// * `stream`        - A mutable reference to the client's `TcpStream`.
-/// * `connection_id` - The unique identifier of this connection.
-/// * `tx_channel`    - The message sender channel used to push asynchronous server responses to the tcp writer thread.
-fn read_thread(stream: &mut TcpStream, connection_id: ConnectionID, tx_channel: &Sender<TcpServerMessage>) {
-    let mut len_buffer = [0u8; 4];
+/// * `stream`     - A mutable reference to the client's `TcpStream`.
+/// * `connection` - Used to answer the client.
+fn receive_messages(stream: &mut TcpStream, connection: &Connection) {
     let mut token: Option<SessionID> = None;
 
     loop {
-        let mut buffer = match stream.read_exact(&mut len_buffer) {
-            Ok(_) => {
-                let msg_len = u32::from_be_bytes(len_buffer) as usize;
-                vec![0u8; msg_len]
-            },
+        let max_size = if token.is_some() { MAX_MESSAGE_SIZE_LOGGED_IN } else { MAX_MESSAGE_SIZE_LOGGED_OUT };
+        let bytes = match read_message(stream, max_size) {
+            Ok(bytes) => bytes,
             Err(e) => {
-                if e.kind() == std::io::ErrorKind::UnexpectedEof {
-                    if token.is_none() {
-                        r_log!(SuccessEvent,"[Conn {}] Client disconnected successfully", connection_id);
-                    } else {
-                        r_log!(Error, "[Conn {}] Client disconnected without logging out. Session is still active",
-                            connection_id
-                        );
-                    }
-                } else {
-                    r_log!(Error, "[Conn {}] Length of read-stream-error: {}", connection_id, e);
-                }
+                handle_read_error(e, token.is_some(), connection);
                 break;
             }
         };
 
-        let bytes = match stream.read_exact(&mut buffer) {
-            Err(e) => {
-                r_log!(Error,"[Conn {}] Connection error : {}", connection_id, e);
-                break;
+        match bincode::deserialize::<TcpClientMessage>(&bytes) {
+            Ok(message) => {
+                r_debug_log!(Info, "[Conn {}] Received Enum: {:?}", connection.id, message);
+                token = handle_message(message, token, connection);
             }
-            Ok(_) => buffer
-        };
-
-        let msg = bincode::deserialize::<TcpClientMessage>(&bytes).unwrap();
-        r_debug_log!(Info,"[Conn {}] Received Enum: {:?}", connection_id, msg);
-
-        token = update_login_status(&msg, token, &tx_channel, connection_id);
-
-        let Some(_) = token else {
-            if !matches!(msg, TcpClientMessage::Logout | TcpClientMessage::Relogin {..} | TcpClientMessage::Login {..}){
-                r_log!(UserError,"[Conn {}] Message discarded: Client is not authorized.", connection_id);
-                let _ = tx_channel.send(TcpServerMessage::Unauthenticated);
-            }
-            continue
-        };
-
-        match msg {
-            TcpClientMessage::Login { .. } | TcpClientMessage::Relogin { .. } => {
-                //Already got handled by update_login_status
-            },
-            TcpClientMessage::Logout => { unreachable!() },
-
-            _ => {
-                if let Some(response) = handle_messages(msg, connection_id, token.unwrap()) {
-                    if let Err(e) = tx_channel.send(response) {
-                        r_log!(Error,"[Conn {}] Got error while sending response to channel: {}", connection_id, e);
-                    }
-                }
-            }
+            Err(e) => r_log!(Error, "[Conn {}] Ignoring invalid message: {}", connection.id, e),
         }
     }
 
-    //Clean Up
     if let Some(token) = token {
-        let mut state = SERVER_STATE.write().unwrap();
-        if let Some(session) = state.get_mut(&token) {
-            match session.active_connection.as_ref().map(|tuple| tuple.1) {
-                Some(active_id) if active_id == connection_id => {
-                    session.active_connection = None;
-                    r_log!(Info,"[Conn {}] Cleanup complete. Session {} is now sleeping", connection_id, token);
-                }
-
-                Some(active_id) => {
-                    r_log!(Info,"[Conn {}] Cleanup for Session {} aborted. Session already has new Connection {}",
-                             connection_id, token, active_id);
-                }
-
-                None => {
-                    r_log!(Info,"[Conn {}] Cleanup for Session {} aborted. Session is already sleeping.",
-                             connection_id, token);
-                }
-            }
-        };
+        disconnect_session(token, connection.id);
     }
-    r_debug_log!(Info,"The Read-Thread  {} is dead! Long live the Read-Thread!", connection_id);
+    r_debug_log!(Info, "The Read-Thread  {} is dead! Long live the Read-Thread!", connection.id);
 }
 
-/// Manages outgoing data serialization and transmission to the client on a dedicated background thread.
-///
-/// Listens on the receive channel for outbound [`TcpServerMessage`] objects, serializes them,
-/// writes their length-prefixed binary representations to the TCP stream, and terminates upon
-/// encountering transmission errors or a kick notification.
+/// Logs why no further message could be read, and kicks the client if it sent a too large message.
 ///
 /// # Arguments
 ///
-/// * `rx_channel`    - The receiver channel for pulling queued server-to-client messages.
-/// * `write_stream`  - The isolated `TcpStream` clone dedicated to writing data.
-/// * `connection_id` - The unique identifier of this connection.
-fn write_thread(rx_channel: Receiver<TcpServerMessage>, mut write_stream: TcpStream, connection_id: ConnectionID) {
-    while let Ok(message) = rx_channel.recv() {
-        match bincode::serialize(&message) {
-            Ok(serialized_response) => {
-                let len = serialized_response.len() as u32;
-
-                if let Err(e) = write_stream.write_all(&len.to_be_bytes()) {
-                    r_log!(Warning,"[Conn {}] Got error while sending len to Client: {} Stopped write-Thread",
-                             connection_id, e);
-                    break;
-                }
-
-                if let Err(e) = write_stream.write_all(&serialized_response) {
-                    r_log!(Warning,"[Conn {}] Got error while sending to Client: {} Stopped write-Thread",
-                             connection_id, e);
-                    break;
-                }
-            }
-
-            Err(e) => {
-                r_log!(Error,"[Conn {}] Got error while serializing response: {}", connection_id, e);
-                break;
-            }
+/// * `error`        - The error that occurred while reading.
+/// * `is_logged_in` - Whether the client is currently logged in.
+/// * `connection`   - The connection that has caused the error.
+fn handle_read_error(error: io::Error, is_logged_in: bool, connection: &Connection) {
+    match error.kind() {
+        ErrorKind::UnexpectedEof if is_logged_in => {
+            r_log!(Error, "[Conn {}] Client disconnected without logging out. Session is still active", connection.id);
         }
+        ErrorKind::UnexpectedEof => {
+            r_log!(SuccessEvent, "[Conn {}] Client disconnected successfully", connection.id);
+        }
+        ErrorKind::InvalidData => {
+            r_log!(Error, "[Conn {}] Kicking client: {}", connection.id, error);
+            // The write thread closes the connection afterwards
+            connection.send(TcpServerMessage::Kicked { reason: error.to_string() });
+        }
+        _ => r_log!(Error, "[Conn {}] Connection error: {}", connection.id, error),
+    }
+}
 
+/// Marks a session as disconnected, unless the client has already resumed it with a newer connection.
+///
+/// # Arguments
+///
+/// * `token`         - The session that has used the connection.
+/// * `connection_id` - The connection that has ended.
+fn disconnect_session(token: SessionID, connection_id: ConnectionID) {
+    let mut sessions = sessions_mut();
+    let Some(session) = sessions.get_mut(&token) else { return };
+
+    match session.active_connection.as_ref().map(|connection| connection.id) {
+        Some(active_id) if active_id == connection_id => {
+            session.active_connection = None;
+            // The locks of the user are gone
+            notify_changed(SubscribeTopic::Programmer);
+            r_log!(Info, "[Conn {}] Cleanup complete. Session {} is now sleeping", connection_id, token);
+        }
+        Some(active_id) => r_log!(
+            Info, "[Conn {}] Cleanup for Session {} aborted. Session already has new Connection {}",
+            connection_id, token, active_id
+        ),
+        None => r_log!(
+            Info, "[Conn {}] Cleanup for Session {} aborted. Session is already sleeping.", connection_id, token
+        ),
+    }
+}
+
+/// Sends all queued messages to the client, until an error occurs or the client gets kicked.
+///
+/// # Arguments
+///
+/// * `messages`      - The receiver channel for pulling queued server-to-client messages.
+/// * `stream`        - The isolated `TcpStream` clone dedicated to writing data.
+/// * `connection_id` - The unique identifier of this connection.
+fn send_messages(messages: Receiver<TcpServerMessage>, mut stream: TcpStream, connection_id: ConnectionID) {
+    for message in messages {
+        if let Err(e) = write_message(&mut stream, &message) {
+            r_log!(Warning, "[Conn {}] Got error while sending to Client: {} Stopped write-Thread", connection_id, e);
+            break;
+        }
         if let TcpServerMessage::Kicked { reason } = message {
-            r_log!(Info,"[Conn {}] Write thread terminating because client was kicked: {}", connection_id, reason);
-
+            r_log!(Info, "[Conn {}] Write thread terminating because client was kicked: {}", connection_id, reason);
             break;
         }
     }
 
     //Thread the Ripper, we kill the read-thread with us
-    let _ = write_stream.shutdown(Shutdown::Both);
-    r_debug_log!(Info,"The Write-Thread {} is dead! Long live the Write-Thread!", connection_id);
+    let _ = stream.shutdown(Shutdown::Both);
+    r_debug_log!(Info, "The Write-Thread {} is dead! Long live the Write-Thread!", connection_id);
 }
 
-/// Evaluates authentication-related client messages (`Login`, `Relogin`, `Logout`) and updates global session states
-/// (via return).
-///
-/// # Arguments
-///
-/// * `message`       - The incoming client message payload.
-/// * `old_token`     - The existing session token associated with this connection context, if any.
-/// * `tx_channel`    - The transmission channel to send immediate auth feedback.
-/// * `connection_id` - The unique identifier of the connection.
-fn update_login_status(
-    message: &TcpClientMessage, old_token: Option<SessionID>, tx_channel: &Sender<TcpServerMessage>,
-    connection_id:ConnectionID
-) -> Option<SessionID> {
-    let (new_token, response) = match message {
-        TcpClientMessage::Login {password, user_name, user_role }  => {
-            if let Some(real_old_token) = old_token {
-                r_log!(UserError,
-                    "[Conn {}] User '{}' tried to login, but connection is already logged in with token {}. Ignored.",
-                    connection_id, user_name, real_old_token);
-            }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use common::networking::fetch_objects::{FetchPayload, FetchTopic};
+    use common::networking::import_objects::{FileContent, GdtfSource, ImportRequest, ImportResult};
+    use common::networking::messages::{get_protocol_version, HandshakeRequest, HandshakeResponse, UserRole};
+    use common::networking::messages::TcpServerMessage::CommandOutput;
+    use common::networking::subscription_objects::{TopicPayload, UpdateMode};
+    use crate::gdtf::{init_storage, test_gdtf, GdtfStorage};
+    use common::fixture::{FixtureSummary, FixtureTypeId};
+    use crate::networking::{on_dmx_config_update, on_fixtures_update};
+    use crate::networking::update_schedule::MIN_UPDATE_INTERVAL;
+    use serde::Serialize;
+    use serde::de::DeserializeOwned;
 
-            if password == "" {//TODO Save password somewhere and read it here
-                let mut state = SERVER_STATE.write().unwrap();
+    fn send(stream: &mut TcpStream, message: &impl Serialize) {
+        write_message(stream, message).unwrap();
+    }
 
-                let mut rng = rand::rng();
-                let new_token = loop {
-                    let token:SessionID = rng.random();
+    fn send_bytes(stream: &mut TcpStream, bytes: &[u8]) {
+        stream.write_all(&(bytes.len() as u32).to_be_bytes()).unwrap();
+        stream.write_all(bytes).unwrap();
+    }
 
-                    if !state.contains_key(&token) {
-                        break token;
-                    }
+    fn receive<T: DeserializeOwned>(stream: &mut TcpStream) -> T {
+        bincode::deserialize(&read_message(stream, MAX_MESSAGE_SIZE_LOGGED_IN).unwrap()).unwrap()
+    }
 
-                };
+    /// Starts the handling of a single client and completes its handshake
+    fn connect() -> TcpStream {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        thread::spawn(move || handle_client(server, NEXT_CONNECTION_ID.fetch_add(1, Ordering::Relaxed)));
 
-                state.insert(new_token, ClientSession {
-                    _user_name: user_name.clone(),
-                    _user_role: *user_role,
-                    active_connection: Some((tx_channel.clone(), connection_id)),
-                    subscriptions: vec![]
-                });
+        let (protocol_hash, client_version) = get_protocol_version();
+        send(&mut client, &HandshakeRequest { magic_string: "PHOTON".into(), protocol_hash, client_version });
+        assert!(matches!(receive(&mut client), HandshakeResponse::Ok));
+        client
+    }
 
-                r_log!(SuccessEvent,"[Conn {}] Logged in with Session-Token {}", connection_id, new_token);
+    /// Uses a new name each time, because all tests share the same sessions.
+    fn login(client: &mut TcpStream) {
+        let user_name = format!("user {}", client.local_addr().unwrap());
+        send(client, &TcpClientMessage::Login {
+            password: String::new(), user_name, user_role: UserRole::Programmer
+        });
+        assert!(matches!(receive(client), TcpServerMessage::LoginOk { .. }));
+    }
 
-                (Some(new_token), Some(TcpServerMessage::LoginOk { token: new_token }))
-            } else {
-                r_log!(UserError,"[Conn {}] User {} wanted to login with wrong password",
-                         connection_id, user_name);
-                let _ = tx_channel.send(TcpServerMessage::LoginFailed {
-                    reason: String::from("Wrong password")
-                });
-
-                (None, Some(TcpServerMessage::LoginFailed { reason: "Wrong password".into() }))
-            }
+    fn assert_kicked(client: &mut TcpStream, expected_reason: &str) {
+        match receive(client) {
+            TcpServerMessage::Kicked { reason } => assert!(reason.contains(expected_reason), "{reason}"),
+            other => panic!("Expected Kicked, got {other:?}"),
         }
+        assert_eq!(read_message(client, 1).unwrap_err().kind(), ErrorKind::UnexpectedEof);
+    }
 
-        TcpClientMessage::Relogin {user_id, clear_subscriptions} => {
-            if let Some(old_token) = old_token {
-                r_log!(UserError,"[Conn {}] User with ID {} wanted to relog with ID {}, but he was logged \
-                in. Relogin ignored", connection_id, old_token, user_id);
-                (Some(old_token), Some(TcpServerMessage::ReloginFailed { reason: "Already logged in".into()}))
+    #[test]
+    fn invalid_messages_are_ignored() {
+        let mut client = connect();
+        send_bytes(&mut client, &[255; 8]);
+        login(&mut client);
 
-            }else if let Some(session) = SERVER_STATE.write().unwrap().get_mut(&user_id) {
+        send_bytes(&mut client, &[255; 8]);
+        send(&mut client, &TcpClientMessage::ExecuteCommand { command: "help".into(), response_id: 7 });
+        assert!(matches!(receive(&mut client), CommandOutput { response_id: 7, .. }));
+    }
 
-                if let Some((old_user_channel,old_connection_id)) = session.active_connection.take() {
-                    let _ = old_user_channel.send(TcpServerMessage::Kicked {
-                        reason: "Newer Connection relogged in with same token".into()
-                    });
-                    r_log!(Warning,"[Conn {}] User was kicked due to newer Connection with same token {}. \
-                    Killed old Connection {}", connection_id, user_id, old_connection_id);
-                }
-
-                session.active_connection = Some((tx_channel.clone(), connection_id));
-
-                if *clear_subscriptions {
-                    session.subscriptions.clear();
-                }
-
-                r_log!(SuccessEvent,"[Conn {}] User with ID {} relogged in  successfully", connection_id, user_id);
-                (Some(*user_id), Some(TcpServerMessage::ReloginOk { token: *user_id}))
-            } else {
-                r_log!(Warning,"[Conn {}] User wanted to relogin with ID {}, wich doesnt exist",
-                         connection_id, user_id);
-                (None, Some(TcpServerMessage::ReloginFailed { reason: "User doesnt exist".into() }))
+    #[test]
+    fn user_names_are_unique() {
+        let login_as = |client: &mut TcpStream, name: &str| {
+            send(client, &TcpClientMessage::Login {
+                password: String::new(), user_name: name.into(), user_role: UserRole::Programmer
+            });
+            match receive(client) {
+                TcpServerMessage::LoginOk { .. } => None,
+                TcpServerMessage::LoginFailed { reason } => Some(reason),
+                other => panic!("Expected an answer to the login, got {other:?}"),
             }
-        }
+        };
+        let (mut first, mut second) = (connect(), connect());
 
-        TcpClientMessage::Logout => {
-            if let Some(old_token) = old_token {
-                let mut state = SERVER_STATE.write().unwrap();
+        assert_eq!(login_as(&mut first, "Unique"), None);
+        assert_eq!(login_as(&mut second, "unique"), Some("User name already in use".into()));
 
-                state.remove(&old_token);
-                r_log!(SuccessEvent,"[Conn {}] Client logged out successfully", connection_id);
-            } else {
-                //User wanted to log out, but wasn't logged in in the first place
-                //No log message here, because everyone is happy
+        // The session still exists without its connection
+        drop(first);
+        assert_eq!(login_as(&mut second, "Unique"), Some("User name already in use".into()));
+        assert_eq!(login_as(&mut second, "Unique2"), None);
+    }
+
+    #[test]
+    fn rejected_logins_are_answered_once_and_keep_the_session() {
+        let mut client = connect();
+        let try_login = |client: &mut TcpStream, password: &str| {
+            send(client, &TcpClientMessage::Login {
+                password: password.into(), user_name: "test".into(), user_role: UserRole::Programmer
+            });
+            match receive(client) {
+                TcpServerMessage::LoginFailed { reason } => reason,
+                other => panic!("Expected LoginFailed, got {other:?}"),
             }
-            (None, Some(LogoutOk))
-        }
+        };
 
-        _ => (old_token, None)
-    };
+        assert_eq!(try_login(&mut client, "wrong"), "Wrong password");
+        login(&mut client);
+        assert_eq!(try_login(&mut client, ""), "Already logged in");
+        assert_eq!(try_login(&mut client, "wrong"), "Already logged in");
 
-    if let Some(response) = response {
-        if let Err(e) = tx_channel.send(response) {
-            r_log!(Error,"[Conn {}] Error sending the auth response to the channel: {}", connection_id, e);
+        send(&mut client, &TcpClientMessage::ExecuteCommand { command: "help".into(), response_id: 7 });
+        assert!(matches!(receive(&mut client), CommandOutput { response_id: 7, .. }));
+    }
+
+    #[test]
+    fn unsubscribed_clients_get_no_updates() {
+        let mut client = connect();
+        login(&mut client);
+        let run_command = |client: &mut TcpStream| {
+            send(client, &TcpClientMessage::ExecuteCommand { command: "help".into(), response_id: 7 });
+        };
+
+        send(&mut client, &TcpClientMessage::Subscribe {
+            topic: SubscribeTopic::DMXConfiguration, update_mode: UpdateMode::OnChange
+        });
+        assert!(matches!(receive(&mut client), TcpServerMessage::TopicUpdate { .. }));
+        on_dmx_config_update(vec![]);
+        assert!(matches!(receive(&mut client), TcpServerMessage::TopicUpdate { .. }));
+
+        send(&mut client, &TcpClientMessage::Unsubscribe { topic: SubscribeTopic::DMXConfiguration });
+        // Its answer proves that the kernel has handled the message before
+        run_command(&mut client);
+        assert!(matches!(receive(&mut client), CommandOutput { .. }));
+
+        on_dmx_config_update(vec![]);
+        // The update would be delayed, because the last one was just sent
+        thread::sleep(MIN_UPDATE_INTERVAL * 2);
+        run_command(&mut client);
+        assert!(matches!(receive(&mut client), CommandOutput { .. }));
+    }
+
+    #[test]
+    fn subscribers_get_all_fixtures() {
+        let mut client = connect();
+        login(&mut client);
+        let receive_fixtures = |client: &mut TcpStream| match receive(client) {
+            TcpServerMessage::TopicUpdate { data: TopicPayload::Fixtures(fixtures) } => fixtures,
+            other => panic!("Expected the fixtures, got {other:?}"),
+        };
+
+        send(&mut client, &TcpClientMessage::Subscribe {
+            topic: SubscribeTopic::Fixtures, update_mode: UpdateMode::OnChange
+        });
+        assert!(receive_fixtures(&mut client).is_empty());
+
+        let fixtures = vec![FixtureSummary {
+            name: "A".into(),
+            fixture_type: "Head".into(),
+            type_id: FixtureTypeId(0),
+            addresses: vec![(0, 0)],
+            parent: None,
+        }];
+        on_fixtures_update(fixtures.clone());
+        assert_eq!(receive_fixtures(&mut client), fixtures);
+    }
+
+    #[test]
+    fn resumed_sessions_get_their_topics_again() {
+        let mut client = connect();
+        send(&mut client, &TcpClientMessage::Login {
+            password: String::new(), user_name: "test".into(), user_role: UserRole::Programmer
+        });
+        let TcpServerMessage::LoginOk { token } = receive(&mut client) else { panic!("Expected LoginOk") };
+        send(&mut client, &TcpClientMessage::Subscribe {
+            topic: SubscribeTopic::DMXConfiguration, update_mode: UpdateMode::OnChange
+        });
+        assert!(matches!(receive(&mut client), TcpServerMessage::TopicUpdate { .. }));
+        drop(client);
+
+        let mut client = connect();
+        send(&mut client, &TcpClientMessage::Relogin { user_id: token, clear_subscriptions: false });
+        assert!(matches!(receive(&mut client), TcpServerMessage::ReloginOk { .. }));
+        assert!(matches!(receive(&mut client), TcpServerMessage::TopicUpdate { .. }));
+        drop(client);
+
+        let mut client = connect();
+        send(&mut client, &TcpClientMessage::Relogin { user_id: token, clear_subscriptions: true });
+        assert!(matches!(receive(&mut client), TcpServerMessage::ReloginOk { .. }));
+        send(&mut client, &TcpClientMessage::ExecuteCommand { command: "help".into(), response_id: 7 });
+        assert!(matches!(receive(&mut client), CommandOutput { .. }));
+    }
+
+    #[test]
+    fn large_messages_are_only_allowed_after_the_login() {
+        let large_message = TcpClientMessage::ExecuteCommand { command: "x".repeat(10_000), response_id: 7 };
+        let announced_len = (bincode::serialized_size(&large_message).unwrap() as u32).to_be_bytes();
+
+        let mut client = connect();
+        client.write_all(&announced_len).unwrap();
+        assert_kicked(&mut client, "exceeds the limit");
+
+        let mut client = connect();
+        login(&mut client);
+        send(&mut client, &large_message);
+        assert!(matches!(receive(&mut client), CommandOutput { response_id: 7, .. }));
+    }
+
+    fn fetch_from_kernel(client: &mut TcpStream, topic: FetchTopic) -> Result<FetchPayload, String> {
+        send(client, &TcpClientMessage::Fetch { topic, response_id: 5 });
+        match receive(client) {
+            TcpServerMessage::FetchResult { result, response_id: 5 } => result,
+            other => panic!("Expected FetchResult, got {other:?}"),
         }
     }
 
-    new_token
-}
-
-/// Routes general, authorized client messages to appropriate engine functions or command handlers.
-///
-/// # Arguments
-///
-/// * `msg`           - The deserialized command.
-/// * `connection_id` - The unique identifier of the active connection.
-/// * `token`         - The verified session identifier of the caller.
-fn handle_messages(msg: TcpClientMessage, connection_id: ConnectionID, token: SessionID) -> Option<TcpServerMessage> {
-    match msg {
-        TcpClientMessage::Login {..} | TcpClientMessage::Logout | TcpClientMessage::Relogin {..} => unreachable!(),
-
-
-        TcpClientMessage::Subscribe {topic, update_mode} => {
-            add_subscription(&token, &topic, &update_mode);
-            r_log!(Info,"[Conn {}] {}", connection_id, match update_mode {
-                UpdateMode::OnChange => format!("Client requested updates on changes for {}!", topic),
-                UpdateMode::Continuous => format!("Client requested continuous updates for {}", topic),
-            }); //TODO Normally we always should respond to this
-            None
+    fn fetch_gdtf_names(client: &mut TcpStream) -> Vec<String> {
+        match fetch_from_kernel(client, FetchTopic::Current(SubscribeTopic::Gdtfs)) {
+            Ok(FetchPayload::Current(payload)) => gdtf_names(payload),
+            other => panic!("Expected the GDTFs, got {other:?}"),
         }
+    }
 
-        TcpClientMessage::Unsubscribe { topic } => {
-            r_log!(Info, "[Conn {}] Client unsubscribed from {}.", connection_id, topic);
-            None
+    fn receive_gdtf_names(client: &mut TcpStream) -> Vec<String> {
+        match receive(client) {
+            TcpServerMessage::TopicUpdate { data } => gdtf_names(data),
+            other => panic!("Expected TopicUpdate, got {other:?}"),
         }
+    }
 
-        TcpClientMessage::ExecuteCommand{ command, response_id} => {
-            let answer = run_command(false, command);
-            r_log!(answer.0, "[Conn {}] {}", connection_id, answer.1);
-            Some(CommandOutput{
-                answer,
-                response_id
-            })
+    fn gdtf_names(payload: TopicPayload) -> Vec<String> {
+        match payload {
+            TopicPayload::Gdtfs(gdtfs) => gdtfs.into_iter().map(|(_, info)| info.name).collect(),
+            other => panic!("Expected the GDTFs, got {other:?}"),
         }
+    }
 
-        TcpClientMessage::ExecuteImplicitCommand { command, response_id} => {
-            let answer = execute_implicit_cli_action(&command);
-            //TODO Add logging for this
-            Some(ImplicitCommandOutput {
-                answer,
-                response_id
-            })
-        }
+    fn import(client: &mut TcpStream, bytes: Vec<u8>) {
+        let request = ImportRequest::Gdtf(GdtfSource::File(FileContent(bytes)));
+        send(client, &TcpClientMessage::Import { request, response_id: 3 });
+    }
 
-        TcpClientMessage::RequestEdit(_) => {
-            r_log!(Info, "[Conn {}] Client requested resource edit lock", connection_id);
-            None
+    fn receive_import_result(client: &mut TcpStream) -> Result<ImportResult, String> {
+        match receive(client) {
+            TcpServerMessage::ImportFinished { result, response_id: 3 } => result,
+            other => panic!("Expected ImportFinished, got {other:?}"),
         }
+    }
 
-        TcpClientMessage::SubmitEdit {resource:_, new_data:_} => {
-            r_log!(Info,"[Conn {}] User submitted change to resource", connection_id);
-            None
-        },
-        TcpClientMessage::DropEditLock(_) => {
-            r_log!(Info, "[Conn {}] User dropped resource edit lock", connection_id);
-            None
+    #[test]
+    fn gdtfs_can_be_imported_and_fetched() {
+        let folder = std::env::temp_dir().join(format!("photon-{}-import", std::process::id()));
+        init_storage(GdtfStorage::open(folder.clone()));
+        let mut client = connect();
+        login(&mut client);
+        let mut subscriber = connect();
+        login(&mut subscriber);
+        send(&mut subscriber, &TcpClientMessage::Subscribe {
+            topic: SubscribeTopic::Gdtfs, update_mode: UpdateMode::OnChange
+        });
+        assert!(receive_gdtf_names(&mut subscriber).is_empty());
+
+        import(&mut client, b"no gdtf".to_vec());
+        assert!(receive_import_result(&mut client).unwrap_err().contains("Invalid GDTF"));
+        assert!(fetch_gdtf_names(&mut client).is_empty());
+
+        import(&mut client, test_gdtf("Spot"));
+        let ImportResult::Gdtf(details) = receive_import_result(&mut client).unwrap();
+        assert_eq!(details.info.name, "Spot");
+        assert_eq!(fetch_gdtf_names(&mut client), ["Spot"]);
+        assert_eq!(receive_gdtf_names(&mut subscriber), ["Spot"]);
+
+        match fetch_from_kernel(&mut client, FetchTopic::GdtfDetails { hash: details.hash.clone() }) {
+            Ok(FetchPayload::GdtfDetails(fetched)) => assert_eq!(fetched, details),
+            other => panic!("Expected the details, got {other:?}"),
         }
+        let unknown_hash = "0".repeat(64).try_into().unwrap();
+        let error = fetch_from_kernel(&mut client, FetchTopic::GdtfDetails { hash: unknown_hash }).unwrap_err();
+        assert!(error.contains("There is no GDTF"));
+
+        std::fs::remove_dir_all(folder).unwrap();
     }
 }

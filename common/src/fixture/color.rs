@@ -1,3 +1,6 @@
+// This file is currently not part of the crate. It belonged to the old fixtures and is kept for later, because color pickers
+// need its conversions between RGB, CMY and HSV.
+
 use std::cmp::{max, min, PartialEq};
 use std::fmt::{Display, Formatter};
 use serde::{Deserialize, Serialize};

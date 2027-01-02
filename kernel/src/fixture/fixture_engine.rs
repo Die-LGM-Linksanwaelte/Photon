@@ -1,615 +1,903 @@
+mod programmer_state;
+
 use std::collections::hash_map::Entry;
 use std::collections::HashMap;
-use std::hash::{DefaultHasher, Hash, Hasher};
-use std::sync::{mpsc, OnceLock};
+use std::sync::{mpsc, Arc};
 use std::sync::mpsc::{Receiver, Sender};
 use std::thread;
-use common::fixture::{ChannelIndex, ChannelValue, Fixture, FixtureError, PropertyType, MAX_CHANNEL};
-use common::fixture::ChannelError::{ChannelAlreadyInUse, UniverseOutOfRange};
-use crate::fixture::fixture_command::FixtureCommand;
-use common::fixture::FixtureError::{DmxStateDesync, InvalidFixture};
-use common::logging::LogLevel::{Error, Info};
-use common::networking::subscription_objects::{DMXConfigForClientState, DMXConfigurationForClient};
-use common::{r_debug_log, r_log};
-use crate::fixture::fixture_engine::ChannelReservation::{Empty, Pending, Reserved};
-use crate::networking::on_dmx_config_update;
+use common::attribute_value::ValueInput;
+use common::dmx_plan::{DmxPlan, OutputUpdate};
+use common::feature_catalog::{ChannelKey, FixturePart};
+use common::fixture::{ChannelInUniverse, FixtureError, FixtureSummary};
+use common::helpers::without_duplicates;
+use common::logging::LogLevel::Info;
+use common::networking::subscription_objects::SubscribeTopic;
+use common::r_debug_log;
+use crate::fixture::fixture_api::set_command_sender;
+use crate::fixture::fixture_command::{
+    FixtureCommand, ProgrammerCommand, ProgrammerEntry, RequestedType, TakenNotice, ValueState
+};
+use crate::fixture::fixture_type::{FixtureType, KnownTypes};
+use crate::fixture::patch::{Fixture, FixtureId, Patch};
+use crate::fixture::programmer::{ChannelValues, FixtureValues, Programmer, Programmers};
+use crate::fixture::selection::ChannelScope;
+use crate::networking::{notify_changed, notify_taken, on_dmx_config_update, on_fixtures_update, sessions, Sessions};
+use crate::user::User;
 
-/// Represents the reservation state of a single DMX-Channel.
-///
-/// * **Empty** – Channel is not in use.
-/// * **Pending(String)** – Channel has been claimed by a fixture but not yet finalized.
-/// * **Reserved(String, PropertyType, usize)** – Channel is fully reserved by a fixture with an associated property.
-#[derive(Clone, Debug)]
-enum ChannelReservation {
-    Empty,
-    Pending(String),
-    Reserved(String, PropertyType, usize),
-}
-
-/// The core engine managing fixture instances, thread synchronization, and DMX channel reservations.
+/// Owns all fixtures and programmers. It runs in its own thread, so all changes happen one after another.
+#[derive(Default)]
 pub struct FixtureEngine {
-    fixtures: HashMap<String, Fixture>,
-    dmx_config: Vec<[ChannelReservation; MAX_CHANNEL as usize]>,
-    receiver: Receiver<FixtureCommand>,
+    known_types: KnownTypes,
+    /// The types that were defined by commands
+    custom_types: HashMap<String, Arc<FixtureType>>,
+    patch: Patch,
+    programmers: Programmers,
+    /// The plan that the interface already has
+    sent_plan: DmxPlan,
+    /// Not sent yet
+    notices: Vec<TakenNotice>,
 }
 
-/// Global static sender channel used to dispatch asynchronous commands to the running `FixtureEngine`.
-static FIXTURE_ACTION_SENDER: OnceLock<Sender<FixtureCommand>> = OnceLock::new();
+/// What has to be updated after a command
+#[derive(Debug, PartialEq)]
+enum Change {
+    Nothing,
+    Values,
+    /// The fixtures themselves, for example their addresses or parents. Includes the values.
+    Patch,
+}
 
 impl FixtureEngine {
-
-    /// Spawns the fixture engine actor thread and returns an interface receiver channel for updates.
+    /// Starts the thread of the engine and returns the receiver for the interface.
     ///
     /// # Errors
     ///
     /// Returns an error if the engine has already been started (preventing multiple instances).
-    pub fn spawn() -> Result<Receiver<(usize,Vec<Fixture>)>, &'static str > {
-
-        if FIXTURE_ACTION_SENDER.get().is_some() {
-            return Err("Critical Error: The fixture engine has already been started!");
-        }
-
-        let (tx, rx) = mpsc::channel();
-
-        let mut engine = Self {
-            fixtures: HashMap::new(),
-            dmx_config: Vec::new(),
-            receiver: rx,
-        };
-
-        if FIXTURE_ACTION_SENDER.set(tx).is_err() {
-            return Err("Race condition: Engine was started in parallel!");
-        }
+    pub fn spawn() -> Result<Receiver<OutputUpdate>, &'static str> {
+        let (command_sender, command_receiver) = mpsc::channel();
+        set_command_sender(command_sender)?;
 
         let (interface_sender, interface_receiver) = mpsc::channel();
-
-        thread::spawn(move || {
-            engine.run(interface_sender)
-        });
-
+        thread::spawn(move || Self::default().run(command_receiver, interface_sender));
         r_debug_log!(Info, "Fixture Engine Actor thread started successfully.");
 
         Ok(interface_receiver)
     }
 
-    /// Main event loop processing incoming commands and triggering state notifications.
-    ///
-    /// # Arguments
-    ///
-    /// * `interface_sender` - Channel used to broadcast updated fixture lists and universe counts to the runtime.
-    fn run(&mut self, interface_sender: Sender<(usize,Vec<Fixture>)>) {
-        while let Ok(command) = self.receiver.recv() {
-            let mut dmx_config_changed = false;
-            let mut dmx_values_changed = false;
-            match command {
-                FixtureCommand::SpawnFixture {name, fixture_type_name, start_channel, start_universe, reply_to } => {
-                    let result = self.new_fixture(name, fixture_type_name, start_channel, start_universe);
-                    reply_to.send(result.clone()).unwrap();
-                    if result.is_ok() {
-                        dmx_config_changed = true;
-                    }
-                }
-
-                FixtureCommand::MoveFixture {name, new_channel, new_universe, reply_to} => {
-                    let result = self.move_fixture(name, new_channel, new_universe);
-                    reply_to.send(result.clone()).unwrap();
-                    if result.is_ok() {
-                        dmx_config_changed = true;
-                    }
-                }
-
-                FixtureCommand::RemoveFixture {name, reply_to} => {
-                    let result = self.remove_fixture(name);
-                    reply_to.send(result.clone()).unwrap();
-                    if result.is_ok() {
-                        dmx_config_changed = true;
-                    }
-                }
-
-                FixtureCommand::SetProperty {fixture_name, property, value, reply_to} => {
-                    let result = self.set_property(fixture_name, property, value);
-                    reply_to.send(result.clone()).unwrap();
-                    if result.is_ok() {
-                        dmx_values_changed = true;
-                    }
-                }
-
-                FixtureCommand::GetType {fixture_name, reply_to} => {
-                    reply_to.send(self.get_fixture_type_from_string(fixture_name)).unwrap();
-                }
-
-                FixtureCommand::ListFixtures { reply_to } => {
-                    let fixtures: Vec<Fixture> = self.fixtures.values().cloned().collect();
-                    reply_to.send(fixtures).unwrap();
-                }
+    /// Handles all commands and informs the clients and the interface about changes.
+    fn run(mut self, commands: Receiver<FixtureCommand>, interface: Sender<OutputUpdate>) {
+        while let Ok(command) = commands.recv() {
+            let change = self.handle(command, &sessions());
+            if change != Change::Nothing {
+                self.suppress_unavailable_values();
             }
 
-            if dmx_config_changed {
-                dmx_values_changed = true;
-                on_dmx_config_update(self.get_dmx_config_for_client());
+            for notice in self.notices.drain(..) {
+                notify_taken(notice);
             }
 
-            if dmx_values_changed {
-                let universe_count = self.dmx_config.len();
-                let fixtures: Vec<Fixture> = self.fixtures.values().cloned().collect();
-                interface_sender.send((universe_count, fixtures)).unwrap();
+            if change == Change::Patch {
+                on_dmx_config_update(self.patch.dmx_config());
+                on_fixtures_update(self.summaries());
             }
-
+            if change != Change::Nothing {
+                notify_changed(SubscribeTopic::Programmer);
+                interface.send(self.output_update()).expect("The interface has stopped");
+            }
         }
     }
 
-    /// Creates and registers a new fixture instance, verifying and reserving its DMX channels.
-    ///
     /// # Arguments
     ///
-    /// * `name`              - Unique name for the fixture instance
-    /// * `fixture_type_name` - Template name of the registered fixture type
-    /// * `start_channel`     - DMX channel offset within the universe
-    /// * `start_universe`    - Target DMX universe index (0-based)
-    ///
-    /// # Errors
-    ///
-    /// * [`FixtureNameAlreadyInUse`](FixtureError::FixtureNameAlreadyInUse) – if the name is already taken
-    /// * [`InvalidFixtureType`](FixtureError::InvalidFixtureType) - if `fixture_type_name` is not registered
-    /// * [`ChannelAlreadyInUse`] – if required channels overlap with existing
-    /// * [`ChannelOutOfRange`](ChannelError::ChannelOutOfRange) - if any required channel is out of bounds
-    /// ([MAX_CHANNEL]).
-    /// * [`UniverseOutOfRange`] - if the fixture is in a non-existent universe
-    /// * [`DmxStateDesync`] - if the DMX-State and the fixture registry are out of sync
-    fn new_fixture(
-        &mut self, name: String, fixture_type_name: String, start_channel: ChannelIndex, start_universe: usize
-    ) -> Result<(), FixtureError> {
-        let fixture = Fixture::new(
-            fixture_type_name, start_channel,start_universe, name.clone()
-        )?;
-
-        let max_universe = fixture
-            .iter_over_properties()
-            .flat_map(|(_, channel)| channel.get_channel_indices())
-            .map(|(_, universe_index)| universe_index)
-            .max()
-            .unwrap_or(start_universe);
-
-        self.ensure_universe_size(max_universe + 1);
-
-        //Pending Reservation
-        fixture.iter_over_properties().try_for_each(|(_, channel)| {
-            for (channel_index, universe_index) in channel.get_channel_indices() {
-                let universe = self.dmx_config.get_mut(universe_index)
-                    .ok_or(UniverseOutOfRange)?;
-                if let Reserved(existing, property, _) = &universe[channel_index as usize] {
-                    return Err(ChannelAlreadyInUse(format!("{}, {}", existing, property)));
-                }
-
-                universe[channel_index as usize] = Pending(name.clone())
+    /// * `command`  - The command to execute, which also gets its answer
+    /// * `sessions` - All sessions, also those without a connection
+    fn handle(&mut self, command: FixtureCommand, sessions: &Sessions) -> Change {
+        match command {
+            FixtureCommand::DefineType { definition, reply_to } => {
+                answer(reply_to, self.define_type(&definition), Change::Nothing)
             }
+            FixtureCommand::AddFixture { name, fixture_type, addresses, reply_to } => {
+                answer(reply_to, self.add_fixture(name, fixture_type, &addresses), Change::Patch)
+            }
+            FixtureCommand::MoveFixture { name, addresses, reply_to } => {
+                answer(reply_to, self.patch.move_fixture(&name, &addresses), Change::Patch)
+            }
+            FixtureCommand::RemoveFixture { name, reply_to } => {
+                answer(reply_to, self.remove_fixture(&name), Change::Patch)
+            }
+            FixtureCommand::SetParent { name, parent, reply_to } => {
+                answer(reply_to, self.patch.set_parent(&name, parent.as_deref()), Change::Patch)
+            }
+            FixtureCommand::Programmer { user, command } => self.handle_programmer(user, command, sessions),
+            FixtureCommand::EndProgrammer { user, reply_to } => {
+                self.programmers.remove(user);
+                answer(reply_to, Ok(()), Change::Values)
+            }
+            FixtureCommand::GetType { fixture, reply_to } => {
+                let fixture_type = self.patch.find(&fixture).map(|(_, fixture)| fixture.fixture_type.clone());
+                answer(reply_to, fixture_type, Change::Nothing)
+            }
+            FixtureCommand::GetTypeById { id, reply_to } => answer_query(reply_to, self.known_types.get(id).cloned()),
+            FixtureCommand::ListFixtures { reply_to } => answer_query(reply_to, self.summaries()),
+        }
+    }
 
-            Ok(())
-        }).map_err(FixtureError::from)?;
+    /// Like [`FixtureEngine::handle`], but for the values of a user.
+    fn handle_programmer(&mut self, user: User, command: ProgrammerCommand, sessions: &Sessions) -> Change {
+        self.programmers.merge_console(sessions);
+        let owner = self.programmers.owner_for(user, sessions);
 
-        // Insert into fixture list
-        if let Entry::Vacant(entry) = self.fixtures.entry(name.clone()) {
-            entry.insert(fixture.clone());
+        match command {
+            ProgrammerCommand::SetValue { fixture, attribute, value, reply_to } => {
+                answer(reply_to, self.set_value(owner, &fixture, &attribute, &value, sessions), Change::Values)
+            }
+            ProgrammerCommand::TakeValues { fixture, scope, reply_to } => {
+                answer(reply_to, self.take_values(owner, &fixture, scope.as_deref(), sessions), Change::Values)
+            }
+            ProgrammerCommand::ClearValues { fixture, scope, reply_to } => {
+                answer(reply_to, self.clear_values(owner, &fixture, scope.as_deref()), Change::Values)
+            }
+            ProgrammerCommand::ClearAll { reply_to } => {
+                self.programmers.clear(owner);
+                answer(reply_to, Ok(()), Change::Values)
+            }
+            ProgrammerCommand::GoBlind { reply_to } => {
+                answer(reply_to, Ok(self.programmers.go_blind(owner)), Change::Values)
+            }
+            ProgrammerCommand::GoLive { reply_to } => {
+                answer(reply_to, self.go_live(owner, sessions), Change::Values)
+            }
+            ProgrammerCommand::Adopt { user_name, reply_to } => {
+                answer(reply_to, self.adopt_programmers(owner, user_name, sessions), Change::Values)
+            }
+            ProgrammerCommand::List { reply_to } => answer_query(reply_to, self.list_programmer(owner)),
+            ProgrammerCommand::GetState { reply_to } => answer_query(reply_to, self.programmer_state(owner, sessions)),
+        }
+    }
+
+    fn define_type(&mut self, definition: &common::fixture::FixtureType) -> Result<(), FixtureError> {
+        match self.custom_types.entry(definition.name.clone()) {
+            Entry::Occupied(entry) => Err(FixtureError::FixtureTypeNameAlreadyInUse(entry.key().clone())),
+            Entry::Vacant(entry) => {
+                entry.insert(self.known_types.share(definition.try_into()?));
+                Ok(())
+            }
+        }
+    }
+
+    fn add_fixture(
+        &mut self, name: String, fixture_type: RequestedType, addresses: &[ChannelInUniverse]
+    ) -> Result<(), FixtureError> {
+        let fixture_type = match fixture_type {
+            RequestedType::Custom(name) => {
+                self.custom_types.get(&name).cloned().ok_or(FixtureError::UnknownFixtureType(name))?
+            }
+            RequestedType::Loaded(fixture_type) => self.known_types.share(*fixture_type),
+        };
+
+        self.patch.add(Fixture::new(name, fixture_type, addresses)?)
+    }
+
+    fn remove_fixture(&mut self, name: &str) -> Result<(), FixtureError> {
+        let id = self.patch.remove(name)?;
+        self.programmers.remove_fixture(id);
+        Ok(())
+    }
+
+    /// Sets an attribute of a fixture, or of everything attached to it if it doesn't have the attribute itself.
+    fn set_value(
+        &mut self, owner: User, fixture: &str, attribute: &str, value: &ValueInput, sessions: &Sessions
+    ) -> Result<ValueState, FixtureError> {
+        let (id, _, part) = self.patch.find_part(fixture)?;
+        let targets = self.patch.find_targets(id, part, |fixture_type, part| {
+            fixture_type.find_attribute(part, attribute).is_ok()
+        });
+
+        let results = targets.into_iter().map(|target| self.set_value_of(owner, target, attribute, value, sessions));
+        let suppressed_by = any_successful(results.collect())?.into_iter().flatten();
+        Ok(if self.programmers.is_blind(owner, sessions) {
+            ValueState::Blind
         } else {
-            return Err(FixtureError::FixtureNameAlreadyInUse(name.clone()))
-        }
-
-        //Finalize Reservation
-        fixture.iter_over_properties().try_for_each(|(property, channel)| {
-            let mut fine_degree = 0;
-
-            for (channel_index, universe_index) in channel.get_channel_indices() {
-                let universe = self.dmx_config.get_mut(universe_index)
-                    .ok_or(UniverseOutOfRange)?;
-
-                let ch_index = channel_index as usize;
-
-                match &universe[ch_index] {
-                    Pending(existing) if *existing == name => {
-                        universe[ch_index] = Reserved(existing.clone(), property.clone(), fine_degree);
-                        fine_degree += 1;
-                    }
-
-                    _ => {
-                        return Err(DmxStateDesync);
-                    }
-                }
-            }
-
-            Ok(())
-        }).map_err(FixtureError::from)?;
-
-        Ok(())
+            without_duplicates(suppressed_by).into()
+        })
     }
 
-    /// Relocates an existing fixture to a new channel and/or universe.
+    /// Returns the users who suppress the value.
+    fn set_value_of(
+        &mut self, owner: User, (id, part): (FixtureId, FixturePart), attribute: &str, value: &ValueInput,
+        sessions: &Sessions
+    ) -> Result<Vec<User>, FixtureError> {
+        let mut current = self.programmers.live_values_of(id);
+        current.extend(self.own_values(owner, id));
+        let values = self.patch.type_of(id).select_linked_values(part, attribute, value, &current)?;
+        let channels: Vec<ChannelKey> = values.iter().map(|(channel, _)| channel.clone()).collect();
+
+        let suppressed_by = self.programmers.set(owner, id, values, sessions);
+        self.remove_unavailable_values(owner, id, &channels);
+        Ok(suppressed_by)
+    }
+
+    fn own_values(&self, owner: User, fixture: FixtureId) -> ChannelValues {
+        self.programmers.get(owner).map(|programmer| programmer.values_of(fixture)).unwrap_or_default()
+    }
+
+    /// Removes the values of a user that don't fit to the modes in their programmer anymore.
     ///
     /// # Arguments
     ///
-    /// * `name`          - Name of the fixture to move
-    /// * `new_channel`   - New starting DMX channel index
-    /// * `new_universe`  - New target DMX universe index (0-based)
-    ///
-    /// # Errors
-    ///
-    /// * [`InvalidFixture`] – if the fixture name is not found
-    /// * [`ChannelAlreadyInUse`] – if the new target channels are blocked
-    /// * [`ChannelOutOfRange`](ChannelError::ChannelOutOfRange) - if the new channel range is out of bounds
-    /// * [`UniverseOutOfRange`] - if the fixture is in a non-existent universe
-    /// * [`DmxStateDesync`] - if the DMX-State and the fixture registry are out of sync
-    fn move_fixture(
-        &mut self, name: String, new_channel: ChannelIndex, new_universe: usize
+    /// * `owner`   - Whose values should be checked
+    /// * `id`      - The fixture that was changed
+    /// * `changed` - Channels that the user has just set, so they have to keep their value
+    fn remove_unavailable_values(&mut self, owner: User, id: FixtureId, changed: &[ChannelKey]) {
+        let Some(fixture) = self.patch.get(id) else { return };
+        let mut unavailable = fixture.fixture_type.unavailable_channels(&self.own_values(owner, id));
+        unavailable.retain(|channel| !changed.contains(channel));
+
+        self.programmers.clear_channels(owner, id, &unavailable);
+    }
+
+    /// Suppresses live values that don't fit to the modes on stage, because somebody else has changed the mode. Values
+    /// of a single user always fit to each other, so nothing has to be done as long as nobody shares a fixture.
+    fn suppress_unavailable_values(&mut self) {
+        for id in self.programmers.shared_fixtures() {
+            let Some(fixture) = self.patch.get(id) else { continue };
+
+            let unavailable = fixture.fixture_type.unavailable_channels(&self.programmers.live_values_of(id));
+            for channel in unavailable {
+                if let Some(owner) = self.programmers.live_owner(id, &channel) {
+                    self.programmers.suppress(owner, id, &channel);
+                }
+            }
+        }
+    }
+
+    fn take_values(
+        &mut self, owner: User, fixture: &str, scope: Option<&str>, sessions: &Sessions
     ) -> Result<(), FixtureError> {
-        let mut fixture_original = self.fixtures.get_mut(&name).ok_or(InvalidFixture(name.clone()))?
-            .clone();
+        let (_, found, part) = self.patch.find_part(fixture)?;
+        let fixture_name = found.name_of(part);
+        let scopes = self.find_scopes(fixture, scope)?;
+        self.check_not_blind(owner, sessions)?;
 
-
-        let mut fixture_clone = fixture_original.clone();
-        fixture_clone.move_to_channel(new_channel, new_universe)?;
-
-        let max_universe = fixture_clone
-            .iter_over_properties()
-            .flat_map(|(_, channel)| channel.get_channel_indices())
-            .map(|(_, uni_idx)| uni_idx)
-            .max()
-            .unwrap_or(new_universe);
-
-        self.ensure_universe_size(max_universe + 1);
-
-        // Reserve Pending
-        fixture_clone.iter_over_properties().try_for_each(|(_, channel)| {
-
-            for (channel_index, universe_index) in channel.get_channel_indices() {
-                let universe = self.dmx_config.get_mut(universe_index)
-                    .ok_or(UniverseOutOfRange)?;
-
-                match &universe[channel_index as usize] {
-                    Reserved(existing, _, _) if existing == &name => {}
-                    Reserved(existing, property, _) => {
-                        return Err(ChannelAlreadyInUse(format!("{}, {}", existing, property)));
-                    }
-                    _ => {
-                        universe[channel_index as usize] = Pending(name.clone())
-                    }
-                }
-            }
-
-            Ok(())
-        }).map_err(FixtureError::from)?;
-
-        // Remove old Reservations
-        self.remove_reservations(&mut fixture_original)?;
-
-        // Reserve final
-        fixture_clone.iter_over_properties().try_for_each(|(property, channel)| {
-            let mut fine_degree = 0;
-
-            for (channel_index, universe_index) in channel.get_channel_indices() {
-                let universe = self.dmx_config.get_mut(universe_index)
-                    .ok_or(UniverseOutOfRange)?;
-
-                let ch_index = channel_index as usize;
-
-                match &universe[ch_index] {
-                    Pending(existing) if *existing == name => {
-                        universe[ch_index] = Reserved(name.clone(), property.clone(), fine_degree);
-                        fine_degree += 1;
-                    }
-
-                    Empty => {
-                        universe[ch_index] = Reserved(name.clone(), property.clone(), fine_degree);
-                        fine_degree += 1;
-                    }
-
-                    _ => {
-                        return Err(DmxStateDesync)
-                    }
-                }
-            }
-
-            Ok(())
-        }).map_err(FixtureError::from)?;
-
-        self.fixtures.insert(name, fixture_clone);
-
-        Ok(())
-    }
-
-    /// Removes a fixture instance and frees its associated DMX channel reservations.
-    ///
-    /// # Arguments
-    ///
-    /// * `name` - Name of the fixture to remove
-    ///
-    /// # Errors
-    ///
-    /// * [`InvalidFixture`] – if the fixture does not exist
-    /// * [`UniverseOutOfRange`] - if the fixture is in a non-existent universe
-    /// * [`DmxStateDesync`] - if the DMX-State and the fixture registry are out of sync
-    fn remove_fixture(&mut self, name: String) -> Result<(), FixtureError> {
-        let mut fixture = self.fixtures.remove(&name).ok_or(InvalidFixture(name.clone()))?;
-
-        if let Err(e) = self.remove_reservations(&mut fixture) {
-
-            //Rollback
-            self.fixtures.insert(name, fixture);
-            return Err(e);
+        let scope_name = scopes.first().and_then(|(_, scope)| scope.name.clone());
+        let results: Vec<_> = scopes.into_iter().filter_map(|(id, scope)| self.take_scope(owner, id, scope)).collect();
+        if results.is_empty() {
+            return Err(FixtureError::NothingToTake);
         }
 
+        // A single message for everybody, even if they have lost channels of multiple fixtures
+        self.notices.extend(without_duplicates(results.into_iter().flatten()).into_iter().map(|to| TakenNotice {
+            to, by: owner, fixture: fixture_name.clone(), scope: scope_name.clone()
+        }));
         Ok(())
     }
 
-    /// Updates a specific property value on an active fixture.
-    ///
-    /// # Arguments
-    ///
-    /// * `name`     - Name of the target fixture
-    /// * `property` - Property type to update
-    /// * `value`    - New raw channel value
-    ///
-    /// # Errors
-    ///
-    /// * [`InvalidFixture`] – if the fixture is not found
-    /// * [`MissingProperty`](FixtureError::MissingProperty) – if the fixture lacks the specified property
-    fn set_property(&mut self, name: String, property: PropertyType, value: ChannelValue) -> Result<(), FixtureError> {
+    /// Returns the users who lost a channel, or `None` if there was nothing to take.
+    fn take_scope(&mut self, owner: User, id: FixtureId, scope: ChannelScope) -> Option<Vec<User>> {
+        let lost_by = self.programmers.take(owner, id, &[scope.channels, scope.mode_masters].concat())?;
+        self.remove_unavailable_values(owner, id, &[]);
+        Some(lost_by)
+    }
 
-        let fixture = self.fixtures.get_mut(&name).ok_or(InvalidFixture(name.clone()))?;
+    /// Finds the channels that are meant by an attribute or activation group. Without a name, these are all channels of
+    /// the fixture and everything attached to it.
+    fn find_scopes(&self, fixture: &str, name: Option<&str>) -> Result<Vec<(FixtureId, ChannelScope)>, FixtureError> {
+        let (id, _, part) = self.patch.find_part(fixture)?;
+        let targets = match name {
+            // Nothing can be attached to a subfixture
+            None if part == FixturePart::Whole => {
+                self.patch.with_children(id).into_iter().map(|id| (id, FixturePart::Whole)).collect()
+            }
+            _ => self.patch.find_targets(id, part, |fixture_type, part| fixture_type.channel_scope(part, name).is_ok()),
+        };
 
-        fixture.set(property, value)?;
+        any_successful(targets.into_iter()
+            .map(|(id, part)| self.patch.type_of(id).channel_scope(part, name).map(|scope| (id, scope)))
+            .collect())
+    }
 
+    fn go_live(&mut self, owner: User, sessions: &Sessions) -> Result<ValueState, FixtureError> {
+        if owner.is_always_blind(sessions) {
+            return Err(FixtureError::RoleIsBlind);
+        }
+        Ok(self.programmers.go_live(owner, sessions).into())
+    }
+
+    fn clear_values(&mut self, owner: User, fixture: &str, scope: Option<&str>) -> Result<(), FixtureError> {
+        for (id, scope) in self.find_scopes(fixture, scope)? {
+            self.clear_scope(owner, id, scope);
+        }
         Ok(())
     }
 
-    /// Retrieves the fixture type name for a given fixture instance string.
-    ///
-    /// # Arguments
-    ///
-    /// * `name` - Name of the fixture instance
-    ///
-    /// # Errors
-    ///
-    /// * [`InvalidFixture`] – if no fixture with this name exists
-    fn get_fixture_type_from_string(&self, name: String) -> Result<String, FixtureError> {
-        match self.fixtures.get(&name) {
-            None => Err(InvalidFixture(name)),
-            Some(fixture) => Ok(fixture.get_fixture_type()),
+    fn clear_scope(&mut self, owner: User, id: FixtureId, scope: ChannelScope) {
+        // Other values can still need the modes
+        let mut remaining = self.own_values(owner, id);
+        remaining.retain(|channel, _| !scope.channels.contains(channel) && !scope.mode_masters.contains(channel));
+        let required = self.patch.type_of(id).required_mode_masters(&remaining);
+        let unused = scope.mode_masters.into_iter().filter(|master| !required.contains(master));
+
+        let cleared: Vec<ChannelKey> = scope.channels.into_iter().chain(unused).collect();
+
+        self.programmers.clear_channels(owner, id, &cleared);
+        self.remove_unavailable_values(owner, id, &[]);
+    }
+
+    fn adopt_programmers(
+        &mut self, owner: User, name: Option<String>, sessions: &Sessions
+    ) -> Result<(), FixtureError> {
+        self.check_not_blind(owner, sessions)?;
+        let has_values = self.programmers.adopt(owner, name.as_deref(), sessions);
+        if has_values { Ok(()) } else { Err(FixtureError::NothingToAdopt(name)) }
+    }
+
+    fn check_not_blind(&self, owner: User, sessions: &Sessions) -> Result<(), FixtureError> {
+        if owner.is_always_blind(sessions) {
+            Err(FixtureError::RoleIsBlind)
+        } else if self.programmers.is_blind(owner, sessions) {
+            Err(FixtureError::ProgrammerIsBlind)
+        } else {
+            Ok(())
         }
     }
 
-    /// Ensures that the internal DMX configuration vector has at least the given size (universes).
-    ///
-    /// # Arguments
-    ///
-    /// * `size` - Required minimum number of universes
-    fn ensure_universe_size(&mut self, size: usize) {
-        if size > self.dmx_config.len() {
-            self.dmx_config.resize_with(size, || std::array::from_fn(|_| Empty));
+    fn list_programmer(&self, owner: User) -> Vec<ProgrammerEntry> {
+        let Some(programmer) = self.programmers.get(owner) else { return Vec::new() };
+
+        programmer.iter()
+            .filter_map(|(id, channel, value, is_suppressed)| {
+                let fixture = self.patch.get(id)?;
+                let part = fixture.fixture_type.channels[fixture.fixture_type.find_channel(channel)?].part;
+                Some(ProgrammerEntry {
+                    fixture: fixture.name_of(part),
+                    attribute: fixture.fixture_type.attribute_name(channel, &value.function)?.to_string(),
+                    value: value.value.to_string(),
+                    state: self.state_of(programmer, id, channel, is_suppressed),
+                })
+            })
+            .collect()
+    }
+
+    /// The state of a single value in a programmer
+    fn state_of(
+        &self, programmer: &Programmer, id: FixtureId, channel: &ChannelKey, is_suppressed: bool
+    ) -> ValueState {
+        if programmer.live().is_none() {
+            ValueState::Blind
+        } else if is_suppressed {
+            ValueState::SuppressedBy(self.programmers.live_owner(id, channel).into_iter().collect())
+        } else {
+            ValueState::Live
         }
     }
 
-    /// Clears all DMX channel reservations for a specific fixture.
-    ///
-    /// # Arguments
-    ///
-    /// * `fixture` - Reference to the fixture instance
-    ///
-    /// # Errors
-    ///
-    /// * [`UniverseOutOfRange`] - if the fixture is in a non-existent universe
-    /// * [`DmxStateDesync`] - if the DMX-State and the fixture registry are out of sync
-    fn remove_reservations(&mut self, fixture: &mut Fixture) -> Result<(), FixtureError> {
-        let name = fixture.get_name();
-
-        fixture.iter_over_properties().try_for_each(|(_, channel)| {
-            for (channel_index, universe_index) in channel.get_channel_indices() {
-                let universe = self.dmx_config.get_mut(universe_index)
-                    .ok_or(UniverseOutOfRange)?;
-
-                match &universe[channel_index as usize] {
-                    Reserved(existing, _, _) if *existing == *name => {}
-                    _ => {
-                        return Err(DmxStateDesync);
-                    }
-                }
-                universe[channel_index as usize] = Empty;
-            }
-
-            Ok(())
-        }).map_err(FixtureError::from)?;
-        Ok(())
+    fn summaries(&self) -> Vec<FixtureSummary> {
+        self.patch.fixtures().map(|fixture| self.summary_of(fixture)).collect()
     }
 
-    /// Generates a snapshot of the current DMX configuration mapped for client subscription updates.
-    fn get_dmx_config_for_client(&self) -> DMXConfigForClientState{
-        self.dmx_config.iter().map(|universe| {
-            universe.iter().map(|channel| {
-                match channel {
-                    Reserved(fixture, property, fine_degree) => {
-                        let fixture_type = match self.fixtures.get(&fixture.clone()) {
-                            Some(fixture_object) => fixture_object.get_fixture_type(),
-                            None => {
-                                r_log!(Error,"Fixture {} is saved in DMXConfiguration, but not in  FixtureList.",
-                                        fixture
-                                    );
-                                return DMXConfigurationForClient::Empty;
-                            }
-                        };
+    fn summary_of(&self, fixture: &Fixture) -> FixtureSummary {
+        FixtureSummary {
+            name: fixture.name.clone(),
+            fixture_type: fixture.fixture_type.to_string(),
+            type_id: self.known_types.id_of(&fixture.fixture_type).expect("Every fixture has a known type"),
+            addresses: fixture.start_addresses.values().copied().collect(),
+            parent: fixture.parent.and_then(|parent| self.patch.get(parent)).map(|parent| parent.name.clone()),
+        }
+    }
 
-                        let mut hasher = DefaultHasher::new();
-                        fixture_type.hash(&mut hasher);
-                        let full_hash: u64 = hasher.finish();
-                        let fixture_type_hash = (full_hash % 256) as u8;
+    /// Collects everything the interface needs. The plan is only included if it has changed.
+    fn output_update(&mut self) -> OutputUpdate {
+        let plan = self.patch.plan(&self.merged_values());
+        let plan = (plan != self.sent_plan).then(|| {
+            self.sent_plan = plan.clone();
+            plan
+        });
 
-                        DMXConfigurationForClient::Reserved {
-                            fixture_name: fixture.clone(),
-                            property_type: property.clone(),
-                            fine_degree: *fine_degree,
-                            fixture_type_hash
-                        }
-                    }
-                    _ => DMXConfigurationForClient::Empty,
-                }
-            }).collect()
-        }).collect()
+        let layers = self.programmers.live_values().map(|values| self.patch.plan_values(values)).collect();
+        OutputUpdate { plan, layers }
+    }
+
+    /// The live values of all programmers. Every channel is only live in one of them.
+    fn merged_values(&self) -> FixtureValues {
+        let mut merged = FixtureValues::new();
+
+        for (fixture, values) in self.programmers.live_values().flatten() {
+            merged.entry(*fixture).or_default().extend(values.clone());
+        }
+
+        merged
     }
 }
 
-/// Creates and registers a new fixture instance, verifying and reserving its DMX channels.
-///
-/// # Arguments
-///
-/// * `name`              - Unique name for the fixture instance
-/// * `fixture_type_name` - Template name of the registered fixture type
-/// * `start_channel`     - DMX channel offset within the universe
-/// * `start_universe`    - Target DMX universe index (0-based)
-///
-/// # Errors
-///
-/// * [`FixtureNameAlreadyInUse`](FixtureError::FixtureNameAlreadyInUse) – if the name is already taken
-/// * [`InvalidFixtureType`](FixtureError::InvalidFixtureType) - if `fixture_type_name` is not registered
-/// * [`ChannelAlreadyInUse`] – if required channels overlap with existing
-/// * [`ChannelOutOfRange`](ChannelError::ChannelOutOfRange) - if any required channel is out of bounds
-/// ([MAX_CHANNEL]).
-/// * [`UniverseOutOfRange`] - if the fixture is in a non-existent universe
-/// * [`DmxStateDesync`] - if the DMX-State and the fixture registry are out of sync
+/// Returns the successful results, or an error if there are none. Errors that list what is available are combined, so
+/// the user sees what is possible on any of the fixtures.
+fn any_successful<T>(results: Vec<Result<T, FixtureError>>) -> Result<Vec<T>, FixtureError> {
+    let mut successful = Vec::new();
+    let mut error: Option<FixtureError> = None;
+    for result in results {
+        match result {
+            Ok(result) => successful.push(result),
+            Err(other) => error = Some(error.map_or(other.clone(), |error| error.combine(other))),
+        }
+    }
 
-pub fn new_fixture(
-    name: String, fixture_type_name: String, start_channel: ChannelIndex, start_universe: usize
-) -> Result<(), FixtureError> {
-    let (reply_tx, reply_rx) = mpsc::channel();
-
-    let cmd = FixtureCommand::SpawnFixture {
-        name,
-        fixture_type_name,
-        start_channel,
-        start_universe,
-        reply_to: reply_tx,
-    };
-
-    let engine_tx = FIXTURE_ACTION_SENDER.get().expect("CRITICAL: Engine not running!");
-    engine_tx.send(cmd).unwrap();
-
-    reply_rx.recv().unwrap()
+    match error {
+        Some(error) if successful.is_empty() => Err(error),
+        _ => Ok(successful),
+    }
 }
 
-/// Relocates an existing fixture to a new channel and/or universe.
-///
-/// # Arguments
-///
-/// * `name`          - Name of the fixture to move
-/// * `new_channel`   - New starting DMX channel index
-/// * `new_universe`  - New target DMX universe index (0-based)
-///
-/// # Errors
-///
-/// * [`InvalidFixture`] – if the fixture name is not found
-/// * [`ChannelAlreadyInUse`] – if the new target channels are blocked
-/// * [`ChannelOutOfRange`](ChannelError::ChannelOutOfRange) - if the new channel range is out of bounds
-/// * [`UniverseOutOfRange`] - if the fixture is in a non-existent universe
-/// * [`DmxStateDesync`] - if the DMX-State and the fixture registry are out of sync
-pub fn move_fixture(name: String, new_channel: ChannelIndex, new_universe: usize) -> Result<(), FixtureError> {
-    let (reply_tx, reply_rx) = mpsc::channel();
-
-    let cmd = FixtureCommand::MoveFixture {
-        name,
-        new_channel,
-        new_universe,
-        reply_to: reply_tx,
-    };
-
-    let engine_tx = FIXTURE_ACTION_SENDER.get().expect("CRITICAL: Engine not running!");
-    engine_tx.send(cmd).unwrap();
-
-    reply_rx.recv().unwrap()
+/// Sends the result and returns the given change if the command was successful. Nobody is interested in the result
+/// anymore if it can't be sent.
+fn answer<T>(reply_to: Sender<Result<T, FixtureError>>, result: Result<T, FixtureError>, change: Change) -> Change {
+    let change = if result.is_ok() { change } else { Change::Nothing };
+    let _ = reply_to.send(result);
+    change
 }
 
-/// Removes a fixture instance and frees its associated DMX channel reservations.
-///
-/// # Arguments
-///
-/// * `name` - Name of the fixture to remove
-///
-/// # Errors
-///
-/// * [`InvalidFixture`] – if the fixture does not exist
-/// * [`UniverseOutOfRange`] - if the fixture is in a non-existent universe
-/// * [`DmxStateDesync`] - if the DMX-State and the fixture registry are out of sync
-pub fn remove_fixture(name: String) -> Result<(), FixtureError> {
-    let (reply_tx, reply_rx) = mpsc::channel();
-
-    let cmd = FixtureCommand::RemoveFixture {
-        name,
-        reply_to: reply_tx,
-    };
-
-    let engine_tx = FIXTURE_ACTION_SENDER.get().expect("CRITICAL: Engine not running!");
-    engine_tx.send(cmd).unwrap();
-
-    reply_rx.recv().unwrap()
+/// Sends the answer to a command that changes nothing.
+fn answer_query<T>(reply_to: Sender<T>, result: T) -> Change {
+    let _ = reply_to.send(result);
+    Change::Nothing
 }
 
-/// Updates a specific property value on an active fixture.
-///
-/// # Arguments
-///
-/// * `fixture_name` - Name of the target fixture
-/// * `property` - Property type to update
-/// * `value` - New raw channel value
-///
-/// # Errors
-///
-/// * [`InvalidFixture`] – if the fixture is not found
-/// * [`MissingProperty`](FixtureError::MissingProperty) – if the fixture lacks the specified property
-pub fn set_property(fixture_name: String, property: PropertyType, value: ChannelValue) -> Result<(), FixtureError> {
-    let (reply_tx, reply_rx) = mpsc::channel();
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use common::fixture::ChannelDefinition;
+    use common::networking::messages::UserRole;
+    use common::programmer_state::{ForeignValue, OwnValueState, ProgrammerMode};
+    use crate::fixture::fixture_type::{assign_subfixtures, Attribute, Channel, Function, ModeCondition};
+    use crate::networking::ClientSession;
+    use ValueInput::Percent;
 
-    let cmd = FixtureCommand::SetProperty {
-        fixture_name,
-        property,
-        value,
-        reply_to: reply_tx
-    };
+    const ANNA: User = User::Session(1);
+    const BEN: User = User::Session(2);
 
-    let engine_tx = FIXTURE_ACTION_SENDER.get().expect("CRITICAL: Engine not running!");
-    engine_tx.send(cmd).unwrap();
+    fn both() -> Sessions {
+        [1, 2].map(|token| (token, ClientSession::new_test("Name", UserRole::Programmer, true))).into()
+    }
 
-    reply_rx.recv().unwrap()
-}
+    /// Two fixtures with Pan and Dimmer at 0.0 and 0.2
+    fn engine() -> FixtureEngine {
+        let channel = |attribute: &str, offset| {
+            ChannelDefinition { attribute: attribute.into(), offsets: vec![offset] }
+        };
+        let definition = common::fixture::FixtureType {
+            name: "Head".into(), channels: vec![channel("Pan", 0), channel("Dimmer", 1)]
+        };
 
-/// Retrieves the fixture type name for a given fixture instance string.
-///
-/// # Arguments
-///
-/// * `name` - Name of the fixture instance
-///
-/// # Errors
-///
-/// * [`InvalidFixture`] – if no fixture with this name exists
-pub fn get_fixture_type(fixture_name: String) -> Result<String, FixtureError> {
-    let (reply_tx, reply_rx) = mpsc::channel();
+        let mut engine = FixtureEngine::default();
+        engine.define_type(&definition).unwrap();
+        engine.add_fixture("A".into(), RequestedType::Custom("Head".into()), &[(0, 0)]).unwrap();
+        engine.add_fixture("B".into(), RequestedType::Custom("Head".into()), &[(2, 0)]).unwrap();
+        engine
+    }
 
-    let cmd = FixtureCommand::GetType {
-        fixture_name,
-        reply_to: reply_tx
-    };
+    /// The values of each layer by channel index, without empty layers
+    fn layers(update: &OutputUpdate) -> Vec<Vec<(usize, u32)>> {
+        let mut layers: Vec<Vec<_>> = update.layers.iter().map(|layer| {
+            let mut values: Vec<_> = layer.iter().map(|(channel, value)| (*channel, value.value)).collect();
+            values.sort();
+            values
+        }).filter(|layer: &Vec<_>| !layer.is_empty()).collect();
+        layers.sort();
+        layers
+    }
 
-    let engine_tx = FIXTURE_ACTION_SENDER.get().expect("CRITICAL: Engine not running!");
-    engine_tx.send(cmd).unwrap();
+    #[test]
+    fn values_become_layers_and_the_plan_is_only_sent_once() {
+        let mut engine = engine();
+        assert_eq!(engine.output_update().plan.unwrap().channels.len(), 4);
 
-    reply_rx.recv().unwrap()
-}
+        engine.set_value(ANNA, "B", "dimmer", &Percent(100.0), &both()).unwrap();
+        engine.set_value(BEN, "A", "Pan", &Percent(0.0), &both()).unwrap();
+        let update = engine.output_update();
 
-pub fn list_fixtures() -> Vec<Fixture> {
-    let (reply_tx, reply_rx) = mpsc::channel();
+        assert_eq!(update.plan, None);
+        assert_eq!(layers(&update), [vec![(0, 0)], vec![(3, 255)]]);
+    }
 
-    let cmd = FixtureCommand::ListFixtures {
-        reply_to: reply_tx,
-    };
+    #[test]
+    fn removed_fixtures_move_the_values_of_the_others() {
+        let mut engine = engine();
+        engine.set_value(ANNA, "A", "Dimmer", &Percent(100.0), &both()).unwrap();
+        engine.set_value(ANNA, "B", "Dimmer", &Percent(100.0), &both()).unwrap();
+        engine.remove_fixture("A").unwrap();
+        let update = engine.output_update();
 
-    let engine_tx = FIXTURE_ACTION_SENDER
-        .get()
-        .expect("CRITICAL: Engine not running!");
-    engine_tx.send(cmd).unwrap();
+        assert_eq!(layers(&update), [vec![(1, 255)]]);
+        assert_eq!(update.plan.unwrap().channels.len(), 2);
+    }
 
-    reply_rx.recv().unwrap()
+    #[test]
+    fn sessions_only_clear_their_own_programmer() {
+        let mut engine = engine();
+        engine.set_value(ANNA, "A", "Dimmer", &Percent(100.0), &both()).unwrap();
+        engine.set_value(BEN, "B", "Dimmer", &Percent(100.0), &both()).unwrap();
+
+        let (reply_to, reply) = mpsc::channel();
+        let command = FixtureCommand::Programmer { user: ANNA, command: ProgrammerCommand::ClearAll { reply_to } };
+        let change = engine.handle(command, &both());
+
+        assert_eq!((change, reply.recv().unwrap()), (Change::Values, Ok(())));
+        assert_eq!(layers(&engine.output_update()), [vec![(3, 255)]]);
+    }
+
+    #[test]
+    fn failed_commands_change_nothing() {
+        let (reply_to, reply) = mpsc::channel();
+        let command = ProgrammerCommand::SetValue {
+            fixture: "C".into(), attribute: "Pan".into(), value: Percent(1.0), reply_to
+        };
+        let command = FixtureCommand::Programmer { user: ANNA, command };
+
+        assert_eq!(engine().handle(command, &both()), Change::Nothing);
+        assert_eq!(reply.recv().unwrap(), Err(FixtureError::UnknownFixture("C".into())));
+    }
+
+    #[test]
+    fn equal_types_are_shared() {
+        let mut engine = engine();
+        let loaded = |engine: &FixtureEngine| {
+            RequestedType::Loaded(Box::new((*engine.custom_types["Head"]).clone()))
+        };
+
+        let fixture_type = loaded(&engine);
+        engine.add_fixture("C".into(), fixture_type, &[(9, 0)]).unwrap();
+        let types: Vec<_> = engine.patch.fixtures().map(|fixture| &fixture.fixture_type).collect();
+        assert!(Arc::ptr_eq(types[0], types[2]));
+    }
+
+    #[test]
+    fn summaries_contain_parents_and_ids_of_the_types() {
+        let mut engine = engine();
+        let grouping = RequestedType::Loaded(Box::new(FixtureType::new_grouping()));
+        engine.add_fixture("truss".into(), grouping, &[]).unwrap();
+        let (reply_to, _reply) = mpsc::channel();
+        let command = FixtureCommand::SetParent { name: "A".into(), parent: Some("truss".into()), reply_to };
+        assert_eq!(engine.handle(command, &both()), Change::Patch);
+
+        let summaries = engine.summaries();
+        assert_eq!(summaries[0].parent.as_deref(), Some("truss"));
+        assert_eq!(summaries[0].type_id, summaries[1].type_id);
+        assert_ne!(summaries[0].type_id, summaries[2].type_id);
+        assert_eq!(engine.known_types.get(summaries[1].type_id).unwrap().name, "Head");
+    }
+
+    #[test]
+    fn ids_of_types_stay_valid_without_fixtures() {
+        let mut engine = engine();
+        let id = engine.summaries()[0].type_id;
+        engine.remove_fixture("A").unwrap();
+        engine.remove_fixture("B").unwrap();
+        assert!(engine.known_types.get(id).is_some());
+
+        engine.add_fixture("C".into(), RequestedType::Custom("Head".into()), &[(0, 0)]).unwrap();
+        assert_eq!(engine.summaries()[0].type_id, id);
+    }
+
+    fn sessions_of(ben_role: UserRole, is_anna_connected: bool) -> Sessions {
+        [
+            (1, ClientSession::new_test("Anna", UserRole::Programmer, is_anna_connected)),
+            (2, ClientSession::new_test("Ben", ben_role, true)),
+        ].into()
+    }
+
+    #[test]
+    fn clients_see_who_locks_their_channels() {
+        let sessions = sessions_of(UserRole::Programmer, true);
+        let mut engine = engine();
+        engine.set_value(ANNA, "A", "Dimmer", &Percent(100.0), &sessions).unwrap();
+        engine.set_value(BEN, "A", "Dimmer", &Percent(0.0), &sessions).unwrap();
+
+        let anna = engine.programmer_state(ANNA, &sessions);
+        assert_eq!((anna.mode, &anna.own_values[0].state), (ProgrammerMode::Live, &OwnValueState::Live));
+        // Suppressed values are nobody else's business
+        assert!(anna.live_values_of_others.is_empty());
+
+        let ben = engine.programmer_state(BEN, &sessions);
+        assert_eq!(ben.own_values[0].state, OwnValueState::Suppressed { by: Some("\"Anna\"".into()) });
+        assert_eq!(ben.live_values_of_others, [ForeignValue {
+            fixture: "A".into(),
+            channel: anna.own_values[0].channel.clone(),
+            value: anna.own_values[0].value.clone(),
+            user: "\"Anna\"".into(),
+            is_locked: true,
+        }]);
+
+        engine.programmers.clear(ANNA);
+        let ben = engine.programmer_state(BEN, &sessions);
+        assert_eq!(ben.own_values[0].state, OwnValueState::Suppressed { by: None });
+    }
+
+    #[test]
+    fn values_of_disconnected_users_are_not_locked() {
+        let mut engine = engine();
+        engine.set_value(ANNA, "A", "Dimmer", &Percent(100.0), &both()).unwrap();
+
+        let state = engine.programmer_state(BEN, &sessions_of(UserRole::Programmer, false));
+        assert!(!state.live_values_of_others[0].is_locked);
+    }
+
+    #[test]
+    fn clients_see_why_they_are_blind() {
+        let mut engine = engine();
+        engine.programmers.go_blind(BEN);
+        engine.set_value(BEN, "A", "Dimmer", &Percent(100.0), &both()).unwrap();
+
+        let state = engine.programmer_state(BEN, &both());
+        assert_eq!((state.mode, &state.own_values[0].state), (ProgrammerMode::Blind, &OwnValueState::Blind));
+        assert!(engine.programmer_state(ANNA, &both()).live_values_of_others.is_empty());
+        let mode = engine.programmer_state(BEN, &sessions_of(UserRole::BlindProgrammer, true)).mode;
+        assert_eq!(mode, ProgrammerMode::AlwaysBlind);
+    }
+
+    #[test]
+    fn locked_channels_can_be_taken() {
+        let mut engine = engine();
+        engine.set_value(ANNA, "A", "Dimmer", &Percent(100.0), &both()).unwrap();
+        let state = engine.set_value(BEN, "A", "Dimmer", &Percent(0.0), &both()).unwrap();
+        assert_eq!(state, ValueState::SuppressedBy(vec![ANNA]));
+        assert_eq!(engine.list_programmer(BEN)[0].state, state);
+        assert_eq!(layers(&engine.output_update()), [vec![(1, 255)]]);
+
+        engine.take_values(BEN, "A", Some("dimmer"), &both()).unwrap();
+        assert_eq!(layers(&engine.output_update()), [vec![(1, 0)]]);
+        assert_eq!(engine.notices, [
+            TakenNotice { to: ANNA, by: BEN, fixture: "A".into(), scope: Some("Dimmer".into()) }
+        ]);
+        assert_eq!(engine.take_values(BEN, "A", None, &both()), Err(FixtureError::NothingToTake));
+    }
+
+    #[test]
+    fn blind_users_cannot_change_the_output() {
+        let mut engine = engine();
+        engine.programmers.go_blind(ANNA);
+        assert_eq!(engine.set_value(ANNA, "A", "Pan", &Percent(100.0), &both()), Ok(ValueState::Blind));
+        assert_eq!(engine.take_values(ANNA, "A", None, &both()), Err(FixtureError::ProgrammerIsBlind));
+        assert!(layers(&engine.output_update()).is_empty());
+        assert_eq!(engine.go_live(ANNA, &both()), Ok(ValueState::Live));
+
+        let blind_role = Sessions::from([(1, ClientSession::new_test("Anna", UserRole::BlindProgrammer, true))]);
+        assert_eq!(engine.go_live(ANNA, &blind_role), Err(FixtureError::RoleIsBlind));
+        assert_eq!(engine.adopt_programmers(ANNA, None, &blind_role), Err(FixtureError::RoleIsBlind));
+    }
+
+    #[test]
+    fn programmers_can_be_listed() {
+        let mut engine = engine();
+        engine.set_value(ANNA, "B", "Pan", &Percent(50.0), &both()).unwrap();
+
+        assert_eq!(engine.list_programmer(BEN), []);
+        assert_eq!(engine.list_programmer(ANNA), [ProgrammerEntry {
+            fixture: "B".into(), attribute: "Pan".into(), value: "50%".into(), state: ValueState::Live
+        }]);
+    }
+
+    #[test]
+    fn single_attributes_can_be_cleared() {
+        let mut engine = engine();
+        engine.set_value(ANNA, "A", "Pan", &Percent(100.0), &both()).unwrap();
+        engine.set_value(ANNA, "A", "Dimmer", &Percent(100.0), &both()).unwrap();
+
+        engine.clear_values(ANNA, "A", Some("pan")).unwrap();
+        assert_eq!(layers(&engine.output_update()), [vec![(1, 255)]]);
+        engine.clear_values(ANNA, "A", None).unwrap();
+        assert!(layers(&engine.output_update()).is_empty());
+        assert!(matches!(engine.clear_values(ANNA, "A", Some("Zoom")), Err(FixtureError::UnknownAttribute { .. })));
+    }
+
+    /// A fixture G with a gobo position that is an index or a rotation, and a prism that needs the rotation mode too
+    fn engine_with_modes() -> FixtureEngine {
+        let function = |name: &str, attribute, dmx_range, master: Option<usize>| Function {
+            dmx_range,
+            mode_condition: master.map(|function| ModeCondition {
+                channel: 2, function: Some(function), dmx_range: if function == 0 { 0..=127 } else { 128..=255 }
+            }),
+            ..Function::new_test(name, attribute)
+        };
+        let channel = |name: &str, offset, functions| {
+            Channel { offsets: vec![offset], ..Channel::new_test("Base", name, functions) }
+        };
+        let position = vec![function("Index", 0, 0..=255, Some(0)), function("Rotate", 1, 0..=255, Some(1))];
+        let mode = vec![function("IndexMode", 3, 0..=127, None), function("RotateMode", 3, 128..=255, None)];
+        let fixture_type = FixtureType::new_test(
+            ["Index", "Rotate", "Prism", "Mode"].map(Attribute::new_test).into(),
+            vec![
+                channel("Gobo", 0, position),
+                channel("Prism", 1, vec![function("Prism", 2, 0..=255, Some(1))]),
+                channel("Mode", 2, mode),
+            ],
+        );
+
+        let mut engine = FixtureEngine::default();
+        engine.add_fixture("G".into(), RequestedType::Loaded(Box::new(fixture_type)), &[(0, 0)]).unwrap();
+        engine
+    }
+
+    /// Sets a value and returns all live values by channel index
+    fn set_and_merge(engine: &mut FixtureEngine, user: User, attribute: &str, percent: f64) -> Vec<(usize, u32)> {
+        engine.set_value(user, "G", attribute, &Percent(percent), &both()).unwrap();
+        merge(engine)
+    }
+
+    fn merge(engine: &mut FixtureEngine) -> Vec<(usize, u32)> {
+        engine.suppress_unavailable_values();
+        let mut values = layers(&engine.output_update()).concat();
+        values.sort();
+        values
+    }
+
+    #[test]
+    fn modes_are_set_and_replace_values_that_need_another_mode() {
+        let mut engine = engine_with_modes();
+        assert_eq!(set_and_merge(&mut engine, ANNA, "Rotate", 100.0), [(0, 255), (2, 191)]);
+        assert_eq!(set_and_merge(&mut engine, ANNA, "Prism", 100.0), [(0, 255), (1, 255), (2, 191)]);
+        // The prism doesn't exist in this mode
+        assert_eq!(set_and_merge(&mut engine, ANNA, "Index", 0.0), [(0, 0), (2, 63)]);
+
+        set_and_merge(&mut engine, ANNA, "Rotate", 100.0);
+        // The mode keeps its function, so the rotation still fits
+        assert_eq!(set_and_merge(&mut engine, ANNA, "Mode", 0.0), [(0, 255), (2, 128)]);
+    }
+
+    #[test]
+    fn programmers_list_attributes_instead_of_functions() {
+        let mut engine = engine_with_modes();
+        set_and_merge(&mut engine, ANNA, "Index", 100.0);
+
+        let mut attributes: Vec<_> = engine.list_programmer(ANNA).into_iter().map(|entry| entry.attribute).collect();
+        attributes.sort();
+        // The function of the mode is called "IndexMode"
+        assert_eq!(attributes, ["Index", "Mode"]);
+    }
+
+    #[test]
+    fn modes_stay_as_long_as_they_are_needed() {
+        let mut engine = engine_with_modes();
+        set_and_merge(&mut engine, ANNA, "Rotate", 100.0);
+        set_and_merge(&mut engine, ANNA, "Prism", 100.0);
+
+        engine.clear_values(ANNA, "G", Some("Prism")).unwrap();
+        assert_eq!(merge(&mut engine), [(0, 255), (2, 191)]);
+        engine.clear_values(ANNA, "G", Some("Rotate")).unwrap();
+        assert_eq!(merge(&mut engine), []);
+
+        set_and_merge(&mut engine, ANNA, "Rotate", 100.0);
+        engine.clear_values(ANNA, "G", Some("Mode")).unwrap();
+        assert_eq!(merge(&mut engine), []);
+    }
+
+    #[test]
+    fn taken_modes_suppress_values_that_need_another_mode() {
+        let mut engine = engine_with_modes();
+        set_and_merge(&mut engine, ANNA, "Rotate", 100.0);
+        set_and_merge(&mut engine, ANNA, "Prism", 100.0);
+        // Nothing of it works without the mode
+        assert_eq!(set_and_merge(&mut engine, BEN, "Index", 100.0), [(0, 255), (1, 255), (2, 191)]);
+
+        engine.take_values(BEN, "G", Some("Index"), &both()).unwrap();
+        assert_eq!(merge(&mut engine), [(0, 255), (2, 63)]);
+        assert_eq!(engine.list_programmer(ANNA).len(), 3);
+    }
+
+    /// A fixture P with a mode channel, and two pixels with a dimmer that needs the upper half of the mode
+    fn engine_with_pixels() -> FixtureEngine {
+        let mut engine = engine_with_modes();
+        let mut fixture_type = FixtureType::clone(&engine.patch.find("G").unwrap().1.fixture_type);
+        for (index, pixel) in ["Pixel 1", "Pixel 2"].into_iter().enumerate() {
+            let channel = &mut fixture_type.channels[index];
+            channel.name = "Dimmer".into();
+            channel.geometry_path.push(pixel.into());
+            channel.functions.retain(|function| function.name != "Index");
+            channel.functions[0].attribute = Some(2);
+        }
+        fixture_type.subfixtures = assign_subfixtures(&mut fixture_type.channels);
+
+        engine.add_fixture("P".into(), RequestedType::Loaded(Box::new(fixture_type)), &[(10, 0)]).unwrap();
+        engine
+    }
+
+    /// The entries of a programmer, for example `P.Pixel 1 Prism 50%`
+    fn entries(engine: &FixtureEngine, user: User) -> Vec<String> {
+        let mut entries: Vec<_> = engine.list_programmer(user).into_iter()
+            .map(|entry| format!("{} {} {}", entry.fixture, entry.attribute, entry.value))
+            .collect();
+        entries.sort();
+        entries
+    }
+
+    #[test]
+    fn subfixtures_have_their_own_values() {
+        let mut engine = engine_with_pixels();
+        engine.set_value(ANNA, "P", "Prism", &Percent(50.0), &both()).unwrap();
+        engine.set_value(ANNA, "P.pixel 1", "Prism", &Percent(70.0), &both()).unwrap();
+        let mode = entries(&engine, ANNA).remove(0);
+        assert!(mode.starts_with("P Mode "));
+        assert_eq!(entries(&engine, ANNA), [mode.as_str(), "P.Pixel 1 Prism 70%", "P.Pixel 2 Prism 50%"]);
+
+        // The other pixel still needs the mode
+        engine.clear_values(ANNA, "P.Pixel 1", None).unwrap();
+        assert_eq!(entries(&engine, ANNA), [mode.as_str(), "P.Pixel 2 Prism 50%"]);
+        engine.clear_values(ANNA, "P.Pixel 2", None).unwrap();
+        assert!(entries(&engine, ANNA).is_empty());
+    }
+
+    #[test]
+    fn subfixtures_can_be_taken() {
+        let mut engine = engine_with_pixels();
+        engine.set_value(ANNA, "P", "Prism", &Percent(50.0), &both()).unwrap();
+        engine.take_values(BEN, "P.pixel 2", None, &both()).unwrap();
+
+        let live = engine.list_programmer(ANNA).into_iter().filter(|entry| entry.state == ValueState::Live);
+        assert_eq!(live.map(|entry| entry.fixture).collect::<Vec<_>>(), ["P.Pixel 1"]);
+        assert_eq!(engine.notices, [TakenNotice { to: ANNA, by: BEN, fixture: "P.Pixel 2".into(), scope: None }]);
+    }
+
+    #[test]
+    fn unknown_subfixtures_cause_an_error() {
+        let engine = engine_with_pixels();
+        let error = |name| engine.patch.find_part(name).unwrap_err().to_string();
+
+        assert_eq!(error("P.Pixel 3"), "\"P\" has no subfixture \"Pixel 3\". Available: Pixel 1, Pixel 2");
+        assert_eq!(error("G.Pixel 1"), "\"G\" has no subfixtures");
+        assert_eq!(error("X.Pixel 1"), "There is no fixture named \"X\"");
+    }
+
+    /// The pixels P and the spot G on "truss", which is a part of "house"
+    fn engine_with_groupings() -> FixtureEngine {
+        let mut engine = engine_with_pixels();
+        for name in ["truss", "house"] {
+            let fixture_type = RequestedType::Loaded(Box::new(FixtureType::new_grouping()));
+            engine.add_fixture(name.into(), fixture_type, &[]).unwrap();
+        }
+        for (name, parent) in [("P", "truss"), ("G", "truss"), ("truss", "house")] {
+            engine.patch.set_parent(name, Some(parent)).unwrap();
+        }
+        engine
+    }
+
+    #[test]
+    fn groupings_change_everything_inside() {
+        let mut engine = engine_with_groupings();
+        engine.set_value(ANNA, "house", "Prism", &Percent(50.0), &both()).unwrap();
+        let mut fixtures: Vec<_> = engine.list_programmer(ANNA).into_iter().map(|entry| entry.fixture).collect();
+        fixtures.sort();
+        // Including the mode of both fixtures
+        assert_eq!(fixtures, ["G", "G", "P", "P.Pixel 1", "P.Pixel 2"]);
+
+        engine.clear_values(ANNA, "truss", Some("Prism")).unwrap();
+        assert!(engine.list_programmer(ANNA).is_empty());
+        // Only one of them has it
+        engine.set_value(ANNA, "house", "Index", &Percent(50.0), &both()).unwrap();
+        assert!(engine.list_programmer(ANNA).iter().all(|entry| entry.fixture == "G"));
+        engine.clear_values(ANNA, "house", None).unwrap();
+        assert!(engine.list_programmer(ANNA).is_empty());
+    }
+
+    #[test]
+    fn taken_groupings_cause_a_single_message() {
+        let mut engine = engine_with_groupings();
+        engine.set_value(ANNA, "house", "Prism", &Percent(50.0), &both()).unwrap();
+        let state = engine.set_value(BEN, "house", "Prism", &Percent(70.0), &both()).unwrap();
+        assert_eq!(state, ValueState::SuppressedBy(vec![ANNA]));
+
+        engine.take_values(BEN, "house", None, &both()).unwrap();
+        assert_eq!(engine.notices, [TakenNotice { to: ANNA, by: BEN, fixture: "house".into(), scope: None }]);
+        assert!(engine.list_programmer(BEN).iter().all(|entry| entry.state == ValueState::Live));
+        assert_eq!(engine.take_values(BEN, "house", None, &both()), Err(FixtureError::NothingToTake));
+    }
+
+    #[test]
+    fn errors_of_groupings_contain_everything_that_is_available() {
+        let mut engine = engine_with_groupings();
+        let mut error = |fixture, attribute| {
+            engine.set_value(ANNA, fixture, attribute, &Percent(50.0), &both()).unwrap_err().to_string()
+        };
+
+        assert_eq!(error("house", "Zoom"), "There is no attribute \"Zoom\". Available: Index, Rotate, Prism, Mode");
+        // Only the spot next to the pixels has an index
+        assert_eq!(error("P", "Index"), "There is no attribute \"Index\". Available: Prism, Mode");
+    }
 }

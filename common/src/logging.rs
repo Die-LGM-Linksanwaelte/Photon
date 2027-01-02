@@ -1,15 +1,15 @@
 use std::{fmt, fs, io, thread};
 use std::fs::{File, OpenOptions};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::fmt::Formatter;
 use std::io::Write;
 use std::sync::{mpsc, Mutex, OnceLock, RwLock};
 use std::sync::mpsc::SyncSender;
-use chrono::{DateTime, Local};
+use chrono::{DateTime, Local, NaiveDateTime};
 use serde::{Deserialize, Serialize};
 
 /// Defines the severity or category of a log message.
-#[derive (Debug,Clone,Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LogLevel {
     /// A background success event or system confirmation.
     SuccessEvent,
@@ -89,7 +89,7 @@ impl Logger {
 
     /// Registers a new log sink and spawns a dedicated background thread for it.
     ///
-    /// Each sink receives its own bounded [`SyncSender`]/[`Receiver`] pair and runs
+    /// Each sink receives its own bounded [`SyncSender`]/[`Receiver`](std::sync::mpsc::Receiver) pair and runs
     /// entirely independently of every other registered sink. This means a slow sink
     /// (e.g. one that waits on I/O) cannot block or delay message delivery to any
     /// other sink.
@@ -147,12 +147,14 @@ impl Logger {
 ///
 /// # Arguments
 ///
-/// * `$level` - The severity of the log, provided as a [`LogLevel`] variant (e.g., `LogLevel::Info`, `LogLevel::Warning`).
+/// * `$level` - The severity of the log, provided as a [`LogLevel`] variant (e.g., `LogLevel::Info`,
+///   `LogLevel::Warning`).
 /// * `$arg`   - A format string and an arbitrary number of formatting arguments, following standard `std::fmt` syntax.
 ///
 /// # Examples
 ///
 /// ```rust
+/// use crate::common::{r_log, logging::LogLevel};
 /// // Basic usage with a simple string
 /// r_log!(LogLevel::Info, "System initialized successfully");
 ///
@@ -161,6 +163,8 @@ impl Logger {
 /// r_log!(LogLevel::SuccessEvent, "Server listening on port {}", port);
 ///
 /// // Logging complex errors
+/// let path = "/home/user/Documents/config.cfg";
+/// let err = "No File found";
 /// r_log!(LogLevel::Error, "Failed to load configuration file at {}: {}", path, err);
 /// ```
 #[macro_export]
@@ -242,6 +246,31 @@ impl LogSink for TerminalSink {
     }
 }
 
+/// How many archived logs are kept per program, unless configured otherwise.
+pub const DEFAULT_MAX_ARCHIVED_LOGS: usize = 10;
+
+/// Time format in the name of an archived log.
+const ARCHIVE_TIME_FORMAT: &str = "%Y-%m-%d_%H-%M-%S";
+
+/// Prefix of an archived log if its creation time is unknown.
+const UNKNOWN_TIME_PREFIX: &str = "old_file_backuped_";
+
+/// Returns the path of a log file in the global data folder of the operating system, for example
+/// `~/.local/share/photon/logs` on Linux. Creates the folder if necessary.
+///
+/// Falls back to the temp folder if the data folder is unavailable.
+pub fn log_path(file_name: &str) -> PathBuf {
+    if let Some(data_folder) = dirs::data_dir() {
+        let folder = data_folder.join("photon").join("logs");
+        match fs::create_dir_all(&folder) {
+            Ok(()) => return folder.join(file_name),
+            Err(e) => println!("Warning: Couldnt create log folder {}: {}", folder.display(), e),
+        }
+    }
+
+    std::env::temp_dir().join(file_name)
+}
+
 /// A log sink that writes messages sequentially to a specified file.
 pub struct FileSink {
     /// Thread-safe handle to the open log file.
@@ -250,36 +279,19 @@ pub struct FileSink {
 
 impl FileSink {
     /// Initializes a new [`FileSink`]. If a file already exists at the given path, it is archived and renamed.
+    /// Only the newest archives of this log are kept, older ones are deleted.
     ///
     /// # Arguments
     ///
     /// * `path` - The file path where logs should be written
-    pub fn new(path: &str) -> FileSink {
-        let path_object = Path::new(path);
-
-        if path_object.exists() {
-            if let Ok(metadata) = path_object.metadata() {
-                let (time_str, prefix) = match fs::metadata(&path).and_then(|m| m.created().or_else(|_| metadata.modified())) {
-                    Ok(file_time) => {
-                        let datetime: DateTime<Local> = file_time.into();
-                        (datetime.format("%Y-%m-%d_%H-%M-%S").to_string(), "")
-                    }
-                    Err(_) => {
-                        let now = Local::now().format("%Y-%m-%d_%H-%M-%S").to_string();
-                        (now, "old_file_backuped_")
-                    }
-                };
-
-                let file_stem = path_object.file_stem().and_then(|s| s.to_str()).unwrap_or("backup");
-                let ext = path_object.extension().and_then(|s| s.to_str()).unwrap_or("log");
-
-                let archive_name = format!("{}{}_{}.{}", prefix, time_str, file_stem, ext);
-                let archive_path = path_object.with_file_name(archive_name);
-
-                if let Err(e) = fs::rename(&path_object, &archive_path) {
-                    println!("Warning: Couldnt archive old Log-File: {}", e);
-                }
-            }
+    /// * `max_archived_logs` - How many archives to keep, not counting the current log
+    pub fn new(path: impl AsRef<Path>, max_archived_logs: usize) -> FileSink {
+        let path = path.as_ref();
+        if let Err(e) = archive_old_log(path) {
+            println!("Warning: Couldnt archive old Log-File: {}", e);
+        }
+        if let Err(e) = delete_oldest_archives(path, max_archived_logs) {
+            println!("Warning: Couldnt delete old Log-Archives: {}", e);
         }
 
         let file = OpenOptions::new()
@@ -295,6 +307,57 @@ impl FileSink {
     }
 }
 
+/// Adds the creation time to the name of a log file. Does nothing if there is no such file.
+fn archive_old_log(path: &Path) -> io::Result<()> {
+    if !path.exists() {
+        return Ok(());
+    }
+
+    let metadata = path.metadata()?;
+    let (time, prefix) = match metadata.created().or_else(|_| metadata.modified()) {
+        Ok(time) => (DateTime::<Local>::from(time), ""),
+        Err(_) => (Local::now(), UNKNOWN_TIME_PREFIX),
+    };
+    let stem = path.file_stem().and_then(|stem| stem.to_str()).unwrap_or("backup");
+    let extension = path.extension().and_then(|extension| extension.to_str()).unwrap_or("log");
+
+    let archive_name = format!("{prefix}{}_{stem}.{extension}", time.format(ARCHIVE_TIME_FORMAT));
+    fs::rename(path, path.with_file_name(archive_name))
+}
+
+/// Deletes the oldest archives of the given log file, until only `max_archived_logs` are left.
+/// Files that are not named like an archive of this log are never touched.
+fn delete_oldest_archives(path: &Path, max_archived_logs: usize) -> io::Result<()> {
+    let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
+        return Ok(());
+    };
+    let folder = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    let suffix = format!("_{file_name}");
+
+    let mut archives = Vec::new();
+    for entry in fs::read_dir(folder)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(time) = name.to_str().and_then(|name| name.strip_suffix(&suffix)) else {
+            continue;
+        };
+        let time = time.strip_prefix(UNKNOWN_TIME_PREFIX).unwrap_or(time);
+        if let Ok(time) = NaiveDateTime::parse_from_str(time, ARCHIVE_TIME_FORMAT) {
+            archives.push((time, entry.path()));
+        }
+    }
+
+    archives.sort();
+    let surplus = archives.len().saturating_sub(max_archived_logs);
+    for (_, archive) in archives.iter().take(surplus) {
+        fs::remove_file(archive)?;
+    }
+    Ok(())
+}
+
 impl LogSink for FileSink {
     fn receive(&self, message: &LogMessage) {
         let time = message.timestamp.format("%H:%M:%S");
@@ -306,5 +369,38 @@ impl LogSink for FileSink {
 
             let _ = file.flush();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_newest_archives_of_the_same_log_are_kept() {
+        let folder = std::env::temp_dir().join(format!("photon-{}-logs", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        for day in 1..=12 {
+            fs::write(folder.join(format!("2026-01-{day:02}_12-00-00_photon_gui.log")), "").unwrap();
+        }
+        let foreign_files = ["2025-01-01_12-00-00_photon_kernel.log", "my_photon_gui.log"];
+        for name in foreign_files {
+            fs::write(folder.join(name), "").unwrap();
+        }
+        fs::write(folder.join("photon_gui.log"), "previous run").unwrap();
+
+        FileSink::new(folder.join("photon_gui.log"), 3);
+
+        let names: Vec<String> = fs::read_dir(&folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        fs::remove_dir_all(&folder).unwrap();
+
+        // 3 archives (2 old ones and the previous run), the new log and the foreign files
+        assert_eq!(names.len(), 3 + 1 + foreign_files.len());
+        assert!(!names.contains(&"2026-01-10_12-00-00_photon_gui.log".to_string()));
+        assert!(names.contains(&"2026-01-11_12-00-00_photon_gui.log".to_string()));
+        assert!(foreign_files.iter().all(|name| names.contains(&name.to_string())));
     }
 }

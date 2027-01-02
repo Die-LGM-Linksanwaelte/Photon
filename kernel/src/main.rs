@@ -7,15 +7,22 @@
 mod cli;
 mod networking;
 mod fixture;
+mod gdtf;
+mod names;
+mod user;
 
 use std::io::{self, Write};
 use std::{env, thread};
 use std::time::Duration;
 use common::{r_debug_log, r_log};
-use common::logging::{FileSink, Logger, TerminalSink};
+use common::logging::{log_path, FileSink, Logger, TerminalSink, DEFAULT_MAX_ARCHIVED_LOGS};
 use common::logging::LogLevel::*;
 use interface::interfaces::dmx_output_loop;
 use crate::cli::run_command;
+use crate::user::User;
+
+/// The TCP port that is used without `--port [port]`.
+const DEFAULT_PORT: u16 = 6767;
 
 /// Spawns the background fixture and DMX output worker threads, activates the TCP network socket,
 /// and enters the main REPL (Read-Eval-Print Loop) to process interactive user commands.
@@ -24,103 +31,80 @@ use crate::cli::run_command;
 ///
 /// Returns an `io::Error` if terminal input reading or output flushing fails.
 fn main() -> io::Result<()> {
-
-    let port = get_arguments();
+    let port = parse_port(env::args().skip(1)).unwrap_or_else(|e| {
+        println!("{e}");
+        thread::sleep(Duration::from_millis(50));
+        std::process::exit(1);
+    });
 
     if cfg!(all(debug_assertions, not(test))) {
         thread::sleep(Duration::from_millis(1000));
     }
 
     Logger::global().add_sink(Box::new(TerminalSink {cli_prompt: Some("> ".into())}));
-    Logger::global().add_sink(Box::new(FileSink::new("kernel.log")));
+    Logger::global().add_sink(Box::new(FileSink::new(log_path("kernel.log"), DEFAULT_MAX_ARCHIVED_LOGS)));
 
     #[cfg(all(not(debug_assertions), not(test)))]
-    {
-        ctrlc::set_handler(move || {
-            r_log!(
-            Warning,
-            "Ctrl+C is disabled to prevent data loss. Please type 'exit' to shutdown safely."
-        );
-        })
-            .expect("Error setting Ctrl-C handler");
-    }
+    disable_ctrl_c();
 
-
+    gdtf::init_storage(gdtf::GdtfStorage::open_global());
     let interface_receiver = fixture::FixtureEngine::spawn().expect("Failed to spawn FixtureEngine");
-
-    let _artnet_handle = thread::spawn(|| {
-        dmx_output_loop(interface_receiver).expect("\x1b[31martnet loop failed\x1b[0m");
-    });
-
-
+    thread::spawn(|| dmx_output_loop(interface_receiver).expect("\x1b[31martnet loop failed\x1b[0m"));
     networking::activate_socket(port);
 
+    run_console()
+}
 
+#[cfg(all(not(debug_assertions), not(test)))]
+fn disable_ctrl_c() {
+    ctrlc::set_handler(|| r_log!(
+        Warning, "Ctrl+C is disabled to prevent data loss. Please type 'exit' to shutdown safely."
+    )).expect("Error setting Ctrl-C handler");
+}
+
+/// Executes the commands that are entered in the terminal. The kernel keeps running if it has no terminal.
+fn run_console() -> io::Result<()> {
     loop {
         io::stdout().flush()?;
 
         let mut input = String::new();
         match io::stdin().read_line(&mut input) {
-            Err(e) => {
-                r_log!(UserError, "Terminal input stream contained invalid UTF-8 (e.g. from deleting special characters).\
-                 Discarding input. Error: {}", e);
-                continue;
-            }
             // EOF: stdin is closed (e.g. when launched detached by the launcher).
             // Stop polling stdin but keep serving network clients from the worker threads.
             Ok(0) => {
-                r_log!(Warning, "Stdin closed. Kernel keeps running in the background.\
-                 Attach a terminal to use the CLI; shutdown via 'exit' requires an attached stdin.");
+                r_log!(Warning, "Stdin closed. Kernel keeps running in the background. \
+                    Attach a terminal to use the CLI; shutdown via 'exit' requires an attached stdin.");
                 loop { thread::park(); }
             }
-            Ok(_) => {}
+            Ok(_) => run_console_command(input.trim()),
+            Err(e) => r_log!(UserError, "Terminal input stream contained invalid UTF-8 \
+                (e.g. from deleting special characters). Discarding input. Error: {}", e),
         }
-
-        let input = input.trim().to_string();
-
-        r_debug_log!(Info, "[Kernel Cli] User input: {}", input);
-
-
-        let response = run_command(true, input);
-
-        r_log!(response.0, "[Kernel Cli] {}", response.1);
     }
 }
 
-/// Parses command-line arguments passed to the kernel executable.
+fn run_console_command(command: &str) {
+    r_debug_log!(Info, "[Kernel Cli] User input: {}", command);
+    let (level, text) = run_command(User::Console, command);
+    r_log!(level, "[Kernel Cli] {}", text);
+}
+
+/// Parses the command-line arguments of the kernel executable. Only `--port [port]` is supported.
 ///
-/// Supports the `--port [port]` argument to override the default TCP listening port (`6767`).
-/// If an invalid port number or unknown argument is encountered, an error message is printed
-/// and the process exits with a non-zero status code.
-fn get_arguments() -> u16 {
-    // Default values:
-    let mut port: u16 = 6767;
+/// # Errors
+///
+/// Returns a message for the user if the port is no valid number, or an argument is unknown.
+fn parse_port(mut arguments: impl Iterator<Item = String>) -> Result<u16, String> {
+    let mut port = DEFAULT_PORT;
 
-    let args: Vec<String> = env::args().collect();
-    let mut iter = args.iter().skip(1);
-
-    while let Some(arg) = iter.next() {
-        match arg.as_ref() {
-            "--port" => {
-                if let Some(port_str) = iter.next() {
-                    match port_str.parse::<u16>() {
-                        Ok(p) => port = p,
-                        Err(_) => {
-                            println!("Invalid port number: {}", port_str);
-                            thread::sleep(Duration::from_millis(50));
-                            std::process::exit(1);
-                        }
-                    }
-                }
-            }
-
-            _ => {
-                println!("Invalid argument: {}", arg);
-                thread::sleep(Duration::from_millis(50));
-                std::process::exit(1);
-            },
+    while let Some(argument) = arguments.next() {
+        if argument != "--port" {
+            return Err(format!("Invalid argument: {argument}"));
+        }
+        if let Some(value) = arguments.next() {
+            port = value.parse().map_err(|_| format!("Invalid port number: {value}"))?;
         }
     }
 
-    port
+    Ok(port)
 }

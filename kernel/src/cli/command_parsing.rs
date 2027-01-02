@@ -1,27 +1,30 @@
-use std::collections::HashMap;
-use std::str::SplitAsciiWhitespace;
+use common::attribute_value::ValueInput;
+use common::cli_actions::CliAction;
+use common::fixture::{
+    ChannelDefinition, ChannelInUniverse, ChannelIndex, FixtureType, FixtureTypeSource, UniverseIndex, MAX_FINE_DEGREES
+};
 use common::logging::LogLevel;
 use common::logging::LogLevel::*;
-use common::fixture::ChannelError::{FineDegreeTooHigh, FineDegreeExists, FineDegreeOutOfRange};
-use common::fixture::FixtureError::InvalidPropertyType;
-use common::fixture::{
-    ChannelIndex, ChannelValue, ChannelParameter, PropertyType, MAX_FINE_DEGREES,
-    FloatChannelValue
-};
-use common::cli_actions::CliAction;
 use crate::cli::cli_executing::execute_cli_action;
+use crate::user::User;
 
+/// A part of a command. Quoted parts can contain spaces.
+#[derive(Debug, PartialEq)]
+struct Word {
+    text: String,
+    is_quoted: bool,
+}
 
 /// Runs a command string by parsing it into a [`CliAction`] and executing it.
 ///
 /// # Arguments
 ///
-/// * `is_kernel` - Flag indicating whether the command is executed from the kernel console
-/// * `command`   - The raw command string entered by the user
-pub fn run_command(is_kernel: bool, command: String) -> (LogLevel, String) {
+/// * `user`    - Who has entered the command
+/// * `command` - The raw command string entered by the user
+pub fn run_command(user: User, command: &str) -> (LogLevel, String) {
     match parse_cli_string(command) {
-        Ok(command) => execute_cli_action(is_kernel, &command),
-        Err(e) => (UserError, e.to_string())
+        Ok(action) => execute_cli_action(user, action),
+        Err(e) => (UserError, e)
     }
 }
 
@@ -30,374 +33,371 @@ pub fn run_command(is_kernel: bool, command: String) -> (LogLevel, String) {
 ///
 /// # Arguments
 ///
-/// * `command_string` - The raw string to parse
+/// * `command` - The raw string to parse
 ///
 /// # Errors
 ///
 /// Returns an error string if the command is unknown, arguments are missing, or the argument count/types are invalid.
-fn parse_cli_string(command_string: String) -> Result<CliAction,String> {
-    let mut line_iter = command_string.split_ascii_whitespace();
-    let arg_count = line_iter.clone().count().saturating_sub(1);
+fn parse_cli_string(command: &str) -> Result<CliAction, String> {
+    let words = split_words(command)?;
+    let texts: Vec<&str> = words.iter().map(|word| word.text.as_str()).collect();
 
-    match line_iter.next() {
-        Some("help") => Ok(CliAction::Help),
+    if let Some(action) = parse_patch_command(&texts)? {
+        return Ok(action);
+    }
+    if let Some(action) = parse_programmer_command(&texts, &words)? {
+        return Ok(action);
+    }
+    parse_general_command(&texts)
+}
 
-        Some("new") if arg_count % 2 == 1 && arg_count > 1 => {
-            parse_new_fixture_type(line_iter)
+/// Parses the commands that change the fixtures themselves. Returns `None` for all others, and for wrong arguments.
+fn parse_patch_command(texts: &[&str]) -> Result<Option<CliAction>, String> {
+    Ok(Some(match texts {
+        ["new", name, channels @ ..] if !channels.is_empty() && channels.len().is_multiple_of(2) => {
+            parse_new_fixture_type(name, channels)?
         }
-
-        Some("new") => {
-            Err("Error: \"new\"-Command needs a name for the new Fixture-Type, and then a list of properties with \
-            their channels.".to_string())
+        ["add", name, fixture_type, address] => {
+            new_add_action(name, FixtureTypeSource::Custom(fixture_type.to_string()), &[address])?
         }
-
-        Some("add") if arg_count == 3 => {
-            parse_new_fixture(line_iter)
+        ["add", name, gdtf, mode, addresses @ ..] if !addresses.is_empty() => {
+            let fixture_type = FixtureTypeSource::Gdtf { gdtf: gdtf.to_string(), mode: mode.to_string() };
+            new_add_action(name, fixture_type, addresses)?
         }
-
-        Some("add") => {
-            Err("Error: \"add\" needs a name, a fixture-type and a start-channel (including a start-universe) as \
-            arguments".to_string())
+        ["grouping", name] => new_add_action(name, FixtureTypeSource::Grouping, &[])?,
+        ["move", name, addresses @ ..] if !addresses.is_empty() => {
+            CliAction::FixtureMove { fixture_name: name.to_string(), new_addresses: parse_addresses(addresses)? }
         }
-
-        Some("move") if arg_count == 2 => {
-            parse_move_fixture(line_iter)
+        ["remove", name] => CliAction::FixtureRemove { fixture_name: name.to_string() },
+        ["attach", name, parent] => {
+            CliAction::FixtureAttach { fixture_name: name.to_string(), parent_name: parent.to_string() }
         }
+        ["detach", name] => CliAction::FixtureDetach { fixture_name: name.to_string() },
+        ["type", name] => CliAction::FixtureGetType { fixture_name: name.to_string() },
+        ["list_fixtures"] => CliAction::ListFixtures,
 
-        Some("move") => {
-            Err("Error: \"move\" needs a fixture and a start-channel (including a start-universe) as \
-            arguments".to_string())
-        }
+        _ => return Ok(None),
+    }))
+}
 
-        Some("remove") if arg_count == 1 => {
-            parse_remove_fixture(line_iter)
-        }
-
-        Some("remove") => {
-            Err("Error: \"remove\" needs a fixture as argument".to_string())
-        }
-
-        Some("set") if arg_count == 3 => {
-            parse_set_value(line_iter)
-        }
-
-        Some("set") => {
-            Err("Error: \"set\" needs a fixture, a property, and a value as arguments".to_string())
-        }
-
-        Some("type") if arg_count == 1 => {
-            parse_get_type(line_iter)
-        }
-
-        Some("type") => {
-            Err("Error: \"type\" needs a fixture as argument".to_string())
-        }
-        
-        Some("list_fixtures") if arg_count == 0 => {
-            Ok(CliAction::ListFixtures)
-        }
-
-        Some("exit") if arg_count <= 1 => {
-            parse_exit(line_iter)
+/// Parses the commands that change values. Returns `None` for all others, and for wrong arguments.
+fn parse_programmer_command(texts: &[&str], words: &[Word]) -> Result<Option<CliAction>, String> {
+    Ok(Some(match texts {
+        ["set", name, attribute, _] => CliAction::FixtureSet {
+            name: name.to_string(), attribute: attribute.to_string(), value: parse_value(&words[3])?
         },
-
-        Some("exit") => {
-            Err("Error: \"exit\" accepts at most one optional argument ('save' or 'discard').".to_string())
+        ["set", name, attribute, channel_set, position] if position.ends_with('%') => CliAction::FixtureSet {
+            name: name.to_string(),
+            attribute: attribute.to_string(),
+            value: ValueInput::ChannelSet { name: channel_set.to_string(), position: Some(parse_percent(position)?) },
         },
+        ["take", name] => CliAction::FixtureTake { name: name.to_string(), scope: None },
+        ["take", name, scope] => CliAction::FixtureTake { name: name.to_string(), scope: Some(scope.to_string()) },
+        ["clear"] => CliAction::ProgrammerClear,
+        ["clear", name] => CliAction::FixtureClear { name: name.to_string(), scope: None },
+        ["clear", name, scope] => CliAction::FixtureClear { name: name.to_string(), scope: Some(scope.to_string()) },
+        ["blind"] => CliAction::ProgrammerBlind,
+        ["live"] => CliAction::ProgrammerLive,
+        ["adopt"] => CliAction::ProgrammerAdopt { user_name: None },
+        ["adopt", user_name] => CliAction::ProgrammerAdopt { user_name: Some(user_name.to_string()) },
+        ["programmer"] => CliAction::ProgrammerList,
 
-        Some(command) => {
-            let args = line_iter.collect::<Vec<_>>().join(" ");
-            Ok(CliAction::OtherCommands {
-                command: format!("{} {}",command,args)
-            })
+        _ => return Ok(None),
+    }))
+}
+
+/// Parses everything else, and explains wrong arguments of all commands.
+fn parse_general_command(texts: &[&str]) -> Result<CliAction, String> {
+    match texts {
+        ["help", ..] => Ok(CliAction::Help),
+        ["list_gdtfs"] => Ok(CliAction::ListGdtfs),
+
+        // Paths can also contain spaces without quotes
+        ["import", "gdtf", path @ ..] if !path.is_empty() => Ok(CliAction::ImportGdtf { rid_or_path: path.join(" ") }),
+        ["import", other, _, ..] if *other != "gdtf" => {
+            Err(format!("Error: \"{other}\" can't be imported. Use 'gdtf'."))
         }
 
-        _ => Err("Unknown command. Please enter help, to get a list of commands.".to_string())
+        ["exit"] => Ok(CliAction::Exit { save_changes: None }),
+        ["exit", "save"] => Ok(CliAction::Exit { save_changes: Some(true) }),
+        ["exit", "discard"] => Ok(CliAction::Exit { save_changes: Some(false) }),
+        ["exit", invalid] => {
+            Err(format!("Error: Invalid argument '{invalid}' for exit. Use 'save' or 'discard'."))
+        }
+
+        [] => Err("Unknown command. Please enter help, to get a list of commands.".to_string()),
+        [command, ..] => match expected_arguments(command) {
+            Some(expected) => Err(format!("Error: \"{command}\" {expected}")),
+            None => Ok(CliAction::OtherCommands { command: texts.join(" ") }),
+        }
     }
 }
 
-/// Parses arguments to construct a [`CliAction::FixtureNew`] instance for creating a new fixture type.
-///
-/// # Arguments
-///
-/// * `args` - Iterator over the remaining whitespace-separated arguments
+/// Explains which arguments a command needs. Returns `None` if there is no such command.
+fn expected_arguments(command: &str) -> Option<&'static str> {
+    Some(match command {
+        "new" => "needs a name for the new fixture type, and then a list of attributes with their channels.",
+        "add" => "needs a name, a fixture type or a GDTF with its mode, and a start address ([universe].[channel]) as \
+            arguments. Names with spaces need quotes.",
+        "grouping" => "needs a name as argument. Names with spaces need quotes.",
+        "move" => "needs a fixture and a start address ([universe].[channel]) as arguments",
+        "remove" | "detach" | "type" => "needs a fixture as argument",
+        "attach" => "needs a fixture, and the fixture or grouping it should be attached to, as arguments. Names with \
+            spaces need quotes.",
+        "set" => "needs a fixture, an attribute, and a value as arguments. Names with spaces need quotes.",
+        "take" => "needs a fixture, and optionally an attribute or activation group as arguments. Names with spaces \
+            need quotes.",
+        "clear" => "needs nothing, a fixture, or a fixture and an attribute or activation group as arguments. Names \
+            with spaces need quotes.",
+        "adopt" => "accepts at most one user name. Names with spaces need quotes.",
+        "blind" | "live" | "programmer" => "has no arguments",
+        "import" => "needs a type (gdtf) and a revision ID or a path as arguments",
+        "exit" => "accepts at most one optional argument ('save' or 'discard').",
+        _ => return None,
+    })
+}
+
+/// Splits a command at its spaces, except inside of quotes.
 ///
 /// # Errors
 ///
-/// Returns an error string if channel parsing fails or if the syntax for properties and channels is invalid.
-fn parse_new_fixture_type(mut args: SplitAsciiWhitespace) -> Result<CliAction,String> {
-    let name = args.next().unwrap().to_string();
-    let mut properties: HashMap<PropertyType, ChannelParameter> = HashMap::new();
+/// Returns an error string if the last quote isn't closed.
+fn split_words(command: &str) -> Result<Vec<Word>, String> {
+    let mut words = Vec::new();
+    let mut current: Option<Word> = None;
+    let mut is_in_quotes = false;
 
-    while let Some(property_name) = args.next() {
-        //We can do that without throwing an Error, because args has an even number of elements at this point
-        let channel = args.next().unwrap();
+    for character in command.chars() {
+        if character == '"' {
+            is_in_quotes = !is_in_quotes;
+            current.get_or_insert(Word { text: String::new(), is_quoted: true }).is_quoted = true;
+        } else if character.is_whitespace() && !is_in_quotes {
+            words.extend(current.take());
+        } else {
+            current.get_or_insert(Word { text: String::new(), is_quoted: false }).text.push(character);
+        }
+    }
 
-        let channel_index = match channel.parse::<ChannelIndex>() {
-            Ok(channel) => channel,
-            Err(_) => {
-                return Err(format!("ErrorPenis: \"{channel}\" is not a valid channel-number"));
-            }
+    if is_in_quotes {
+        return Err("Error: A quote is not closed".to_string());
+    }
+    words.extend(current);
+    Ok(words)
+}
+
+/// Parses pairs of attributes and channels. Fine channels have the suffix `_f`, `_f1`, `_f2` or `_f3`.
+///
+/// # Errors
+///
+/// Returns an error string if a channel is no number, or the channels of an attribute aren't in the right order.
+fn parse_new_fixture_type(name: &str, arguments: &[&str]) -> Result<CliAction, String> {
+    let mut channels: Vec<ChannelDefinition> = Vec::new();
+
+    for [name, offset] in arguments.as_chunks().0 {
+        let offset = parse_channel(offset)?;
+        match split_fine_degree(name) {
+            Some((attribute, fine_degree)) => add_fine_channel(&mut channels, attribute, fine_degree, offset)?,
+            None => channels.push(ChannelDefinition { attribute: name.to_string(), offsets: vec![offset] }),
+        }
+    }
+
+    Ok(CliAction::FixtureNew(FixtureType { name: name.to_string(), channels }))
+}
+
+/// Splits `pan_f2` into `pan` and 2. Returns `None` if the name has no such suffix.
+fn split_fine_degree(name: &str) -> Option<(&str, usize)> {
+    let (attribute, suffix) = name.rsplit_once("_f")?;
+    let fine_degree = if suffix.is_empty() { 1 } else { suffix.parse().ok()? };
+
+    Some((attribute, fine_degree))
+}
+
+fn add_fine_channel(
+    channels: &mut [ChannelDefinition], attribute: &str, fine_degree: usize, offset: ChannelIndex
+) -> Result<(), String> {
+    let channel = channels.iter_mut().find(|channel| channel.attribute == attribute).ok_or_else(|| format!(
+        "Error: Cannot add a fine channel for \"{attribute}\" because the coarse channel is missing! Add it first."
+    ))?;
+
+    if !(1..MAX_FINE_DEGREES).contains(&fine_degree) {
+        Err(format!("Error: Fine degree {fine_degree} is not possible, only 1 to {}", MAX_FINE_DEGREES - 1))
+    } else if fine_degree < channel.offsets.len() {
+        Err(format!("Error: Fine degree {fine_degree} of \"{attribute}\" already exists"))
+    } else if fine_degree > channel.offsets.len() {
+        Err(format!("Error: Fine degree {fine_degree} of \"{attribute}\" is too high, add the lower ones first"))
+    } else {
+        channel.offsets.push(offset);
+        Ok(())
+    }
+}
+
+fn new_add_action(name: &str, fixture_type: FixtureTypeSource, addresses: &[&str]) -> Result<CliAction, String> {
+    Ok(CliAction::FixtureAdd { name: name.to_string(), fixture_type, addresses: parse_addresses(addresses)? })
+}
+
+/// Parses percentages, numbers and names of channel sets. Quoted values are always names, because these can also be
+/// numbers.
+///
+/// # Errors
+///
+/// Returns an error string if a percentage is invalid.
+fn parse_value(word: &Word) -> Result<ValueInput, String> {
+    let text = &word.text;
+    let channel_set = ValueInput::ChannelSet { name: text.clone(), position: None };
+
+    if word.is_quoted {
+        return Ok(channel_set);
+    }
+    if text.strip_suffix('%').is_some_and(|percent| percent.parse::<f64>().is_ok()) {
+        return parse_percent(text).map(ValueInput::Percent);
+    }
+
+    // Names like "inf" are also valid floats
+    Ok(match text.parse::<f64>() {
+        Ok(number) if number.is_finite() => ValueInput::Number(number),
+        _ => channel_set,
+    })
+}
+
+/// Parses a percentage with its `%`.
+///
+/// # Errors
+///
+/// Returns an error string if it is no number between 0 and 100.
+fn parse_percent(text: &str) -> Result<f64, String> {
+    text.trim_end_matches('%').parse().ok()
+        .filter(|percent| (0.0..=100.0).contains(percent))
+        .ok_or_else(|| format!("Error: \"{text}\" must be between 0% and 100%"))
+}
+
+/// Parses start addresses formatted as `[universe].[channel]`.
+///
+/// # Errors
+///
+/// Returns an error string if the format is missing a dot or if a part is no number.
+fn parse_addresses(addresses: &[&str]) -> Result<Vec<ChannelInUniverse>, String> {
+    addresses.iter().map(|address| {
+        let (universe, channel) = address.split_once('.')
+            .ok_or_else(|| format!("Error: Please specify the address \"{address}\" with [universe].[channel]"))?;
+        let universe = universe.parse::<UniverseIndex>()
+            .map_err(|_| format!("Error: \"{universe}\" is not a valid universe-number"))?;
+
+        Ok((parse_channel(channel)?, universe))
+    }).collect()
+}
+
+fn parse_channel(channel: &str) -> Result<ChannelIndex, String> {
+    channel.parse().map_err(|_| format!("Error: \"{channel}\" is not a valid channel-number"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(command: &str) -> CliAction {
+        parse_cli_string(command).unwrap()
+    }
+
+    fn assert_error(command: &str, expected: &str) {
+        let error = parse_cli_string(command).unwrap_err();
+        assert!(error.contains(expected), "{error}");
+    }
+
+    #[test]
+    fn quotes_keep_spaces() {
+        let words: Vec<_> = split_words("  set  \"Spot 1\" Gobo1 \"\" ").unwrap().into_iter()
+            .map(|word| (word.text, word.is_quoted))
+            .collect();
+
+        assert_eq!(words, [
+            ("set".into(), false), ("Spot 1".into(), true), ("Gobo1".into(), false), (String::new(), true)
+        ]);
+        assert_error("set \"Spot", "not closed");
+    }
+
+    #[test]
+    fn values_can_be_numbers_percentages_and_names() {
+        let set = |name: &str, position| ValueInput::ChannelSet { name: name.into(), position };
+
+        for (value, expected) in [
+            ("-45.5", ValueInput::Number(-45.5)),
+            ("50%", ValueInput::Percent(50.0)),
+            ("Open", set("Open", None)),
+            ("inf", set("inf", None)),
+            ("\"Gobo 3\"", set("Gobo 3", None)),
+            ("\"3\"", set("3", None)),
+            ("\"Gobo 3\" 80%", set("Gobo 3", Some(80.0))),
+        ] {
+            assert_eq!(parse(&format!("set A Pan {value}")), CliAction::FixtureSet {
+                name: "A".into(), attribute: "Pan".into(), value: expected
+            });
+        }
+        assert_error("set A Pan 101%", "between 0% and 100%");
+        assert_error("set A Gobo1 Open 101%", "between 0% and 100%");
+        assert_error("set A Gobo1 Gobo 3", "need quotes");
+    }
+
+    #[test]
+    fn fixtures_can_use_custom_types_and_gdtfs() {
+        assert_eq!(parse("add A par 1.2"), CliAction::FixtureAdd {
+            name: "A".into(), fixture_type: FixtureTypeSource::Custom("par".into()), addresses: vec![(2, 1)]
+        });
+        assert_eq!(parse("add A \"Robin Spot\" \"Mode 1\" 1.2 3.4"), CliAction::FixtureAdd {
+            name: "A".into(),
+            fixture_type: FixtureTypeSource::Gdtf { gdtf: "Robin Spot".into(), mode: "Mode 1".into() },
+            addresses: vec![(2, 1), (4, 3)],
+        });
+        assert_error("add A par 12", "[universe].[channel]");
+        assert_error("add A par", "needs a name");
+    }
+
+    #[test]
+    fn new_types_can_have_fine_channels() {
+        let channel = |attribute: &str, offsets: &[u16]| {
+            ChannelDefinition { attribute: attribute.into(), offsets: offsets.to_vec() }
         };
 
-        //fine-channels
-        if let Some((property_name, suffix)) = property_name.rsplit_once("_f") {
-
-            let fine_degree = if suffix.is_empty() {
-                1
-            } else {
-                match suffix.parse::<u8>() {
-                    Ok(fine_degree) => fine_degree,
-                    Err(_) => return Err(format!("Error: \"{suffix}\" is not a valid fine degree"))
-                }
-            };
-
-            let property_type = parse_property_type(property_name)?;
-
-            match properties.get_mut(&property_type) {
-                Some(channel_object) => {
-                    match channel_object.add_fine(fine_degree.into(), channel_index, 0) {
-                        Err(FineDegreeTooHigh(f)) =>
-                            return Err(format!("Fine-degree {} is too high, add the lower ones first", f)),
-                        Err(FineDegreeExists(f)) =>
-                            return Err(format!("Fine-degree {} already exists", f)),
-                        Err(FineDegreeOutOfRange(f)) =>
-                            return Err(format!("Fine-degree {} out of range, must be lower than {}",
-                                               f, MAX_FINE_DEGREES)),
-                        Ok(()) => {}
-                        _ => unreachable!()
-                    }
-                }
-
-                None => return Err(format!(
-                    "Error: Cannot add fine channel for '{}' because the coarse channel is missing! Add '{}' first.",
-                    property_name, property_type)),
-            }
-        } else {
-            //Non-fine channels
-
-            let property_type = parse_property_type(property_name)?;
-
-            if !properties.contains_key(&property_type) {
-                properties.insert(property_type, ChannelParameter::new(channel_index, 0));
-            } else {
-                return Err(format!("{property_name} can only have one coarse Channel"))
-            }
-        }
+        assert_eq!(parse("new head Pan 0 Pan_f 1 Pan_f2 4 my_fan 2"), CliAction::FixtureNew(FixtureType {
+            name: "head".into(), channels: vec![channel("Pan", &[0, 1, 4]), channel("my_fan", &[2])]
+        }));
+        assert_error("new head Pan_f 0", "coarse channel is missing");
+        assert_error("new head Pan 0 Pan_f2 1", "add the lower ones first");
+        assert_error("new head Pan 0 Pan_f 1 Pan_f1 2", "already exists");
+        assert_error("new head Pan 0 Pan_f4 1", "not possible");
+        assert_error("new head Pan x", "not a valid channel-number");
+        assert_error("new head Pan", "list of attributes");
     }
-    Ok(CliAction::FixtureNew {
-        name,
-        channels: properties,
-    })
 
-}
+    #[test]
+    fn import_paths_can_contain_spaces() {
+        let expected = CliAction::ImportGdtf { rid_or_path: "/a b.gdtf".into() };
 
-/// Parses arguments to construct a [`CliAction::FixtureAdd`] instance for spawning a new fixture instance.
-///
-/// # Arguments
-///
-/// * `args` - Iterator over the remaining whitespace-separated arguments
-///
-/// # Errors
-///
-/// Returns an error string if the universe or channel parameters are malformed.
-fn parse_new_fixture(mut args: SplitAsciiWhitespace) -> Result<CliAction,String> {
-    let name = args.next().unwrap().to_string();
-    let fixture_type_name = args.next().unwrap().to_string();
-    let (universe, channel) = parse_universe_and_channel(args)?;
-
-    Ok(CliAction::FixtureAdd {
-        name,
-        fixture_type_name,
-        channel,
-        universe,
-    })
-}
-
-/// Parses arguments to construct a [`CliAction::FixtureMove`] instance for relocating an existing fixture.
-///
-/// # Arguments
-///
-/// * `args` - Iterator over the remaining whitespace-separated arguments
-///
-/// # Errors
-///
-/// Returns an error string if the universe or channel parameters are malformed.
-fn parse_move_fixture(mut args: SplitAsciiWhitespace) -> Result<CliAction, String> {
-    let fixture_name = args.next().unwrap().to_string();
-    let (new_universe, new_channel) = parse_universe_and_channel(args)?;
-
-    Ok(CliAction::FixtureMove {
-        fixture_name,
-        new_channel,
-        new_universe
-    })
-}
-
-/// Parses arguments to construct a [`CliAction::FixtureRemove`] instance for removing a fixture.
-///
-/// # Arguments
-///
-/// * `args` - Iterator over the remaining whitespace-separated arguments
-fn parse_remove_fixture(mut args: SplitAsciiWhitespace) -> Result<CliAction, String> {
-    let fixture_name = args.next().unwrap().to_string();
-
-    Ok(CliAction::FixtureRemove {
-        fixture_name
-    })
-}
-
-/// Parses arguments to construct a [`CliAction::FixtureSet`] instance for updating a fixture property.
-///
-/// # Arguments
-///
-/// * `args` - Iterator over the remaining whitespace-separated arguments
-///
-/// # Errors
-///
-/// Returns an error string if the property type is unknown or the value format is invalid.
-fn parse_set_value(mut args: SplitAsciiWhitespace) -> Result<CliAction,String> {
-    let name = args.next().unwrap().to_string();
-    let property_name = args.next().unwrap().to_string();
-    let value = args.next().unwrap().to_string();
-
-    let property_type = parse_property_type(&property_name)?;
-
-    let value = parse_cli_value(&*value)?;
-
-    Ok(CliAction::FixtureSet {
-        name,
-        property_type,
-        value,
-    })
-}
-
-/// Parses arguments to construct a [`CliAction::FixtureGetType`] instance for querying a fixture type.
-///
-/// # Arguments
-///
-/// * `args` - Iterator over the remaining whitespace-separated arguments
-fn parse_get_type(mut args: SplitAsciiWhitespace) -> Result<CliAction,String> {
-    let fixture_name = args.next().unwrap().to_string();
-
-    Ok(CliAction::FixtureGetType {
-        fixture_name,
-    })
-}
-
-/// Parses arguments to construct an [`CliAction::Exit`] instance.
-///
-/// # Arguments
-///
-/// * `args` - Iterator over the remaining whitespace-separated arguments
-///
-/// # Errors
-///
-/// Returns an error string if an invalid argument is provided.
-fn parse_exit(mut args: SplitAsciiWhitespace) -> Result<CliAction,String> {
-    match args.next() {
-        Some("save") => Ok(CliAction::Exit { save_changes: Some(true) }),
-        Some("discard") => Ok(CliAction::Exit { save_changes: Some(false) }),
-        Some(invalid) => Err(format!("Error: Invalid argument '{}' for exit. Use 'save' or 'discard'.", invalid)),
-        None => Ok(CliAction::Exit { save_changes: None }),
+        assert_eq!(parse("import gdtf /a b.gdtf"), expected);
+        assert_eq!(parse("import gdtf \"/a b.gdtf\""), expected);
+        assert_error("import mvr a", "can't be imported");
+        assert_error("import gdtf", "needs a type");
     }
-}
 
-/// Parses a raw channel value string supporting percentages, hex codes, or raw integers
-/// (According to [ChannelValue]).
-///
-/// # Arguments
-///
-/// * `input` - The raw string representation of the value
-pub(super) fn parse_cli_value(input: &str) -> Result<ChannelValue,String> {
-
-    let sanitized_input = input.trim().replace("_", "");
-    let input_str = sanitized_input.as_str();
-
-    if let Some(percent_string) = input_str.strip_suffix("%") {
-        match percent_string.parse::<FloatChannelValue>() {
-            Ok(p) if (0.0..=100.0).contains(&p) => {
-                let fraction = p / 100.0;
-                let raw_value = fraction * (ChannelValue::MAX as FloatChannelValue);
-
-                Ok(raw_value.round() as ChannelValue)
-            }
-            Ok(_) => Err(format!("\"{}\" must be between 0 and 100.", percent_string)),
-            Err(_) => Err(format!("Invalid percentage format {}", percent_string)),
+    #[test]
+    fn channels_can_be_taken_and_cleared_with_or_without_a_scope() {
+                assert_eq!(parse("take A").to_string(), "take A");
+        assert_eq!(parse("take A PanTilt").to_string(), "take A PanTilt");
+        for command in ["clear", "clear A", "clear A Pan", "adopt", "adopt Anna"] {
+            assert_eq!(parse(command).to_string(), command);
         }
-    } else if let Some(hex_str) = input_str.strip_prefix("#") {
-        let hex_len = hex_str.len();
-
-        match ChannelValue::from_str_radix(hex_str, 16) {
-            Ok(val) => {
-                let scaled_val = match hex_len {
-                    2 => val * 0x01010101,
-                    4 => val * 0x00010001,
-                    6 => val << 8,
-                    8 => val,
-                    _ => return Err(format!(
-                        "Unsupported hex length: {}. Valid lengths are 2, 4, 6, or 8 digits (excluding '_').",
-                        hex_len
-                    )),
-                };
-                Ok(scaled_val)
-            }
-
-            Err(_) => Err(format!("Invalid hex format {}", hex_str))
-        }
-    } else {
-        input_str.parse::<ChannelValue>()
-            .map_err(|_| format!("Invalid value {}. ", input_str))
+        assert_error("adopt Default User", "need quotes");
+        assert_error("take", "needs a fixture");
+        assert_error("blind A", "no arguments");
     }
-}
 
-
-/// Parses a universe and channel pair formatted as `[universe].[channel]` into a tuple.
-///
-/// # Arguments
-///
-/// * `args` - Iterator over the remaining whitespace-separated arguments
-///
-/// # Errors
-///
-/// Returns an error string if the format is missing a dot or if the numbers are out of valid bounds.
-fn parse_universe_and_channel(mut args: SplitAsciiWhitespace) -> Result<(usize, ChannelIndex),String> {
-    let parsed_string = args.next().unwrap();
-    let (universe, channel_string) = match parsed_string.split_once(".") {
-        Some(pair) => pair,
-        None => return Err("Error: Please specify the channel with [universe].[channel]".to_string()),
-    };
-    let universe = match universe.parse::<usize>() {
-        Ok(universe) => universe,
-        Err(_) => {
-            return Err(format!("Error: \"{universe}\" is not a valid universe-number"))
-        }
-    };
-
-    let channel = match channel_string.parse::<ChannelIndex>() {
-        Ok(channel) => channel,
-        Err(_) => {
-            return Err(format!("Error: \"{}\" is not a valid channel-number", channel_string))
-        }
-    };
-    Ok((universe, channel))
-}
-
-/// Parses and validates a property type from a string slice, mapping it to a [`PropertyType`].
-///
-/// # Arguments
-///
-/// * `property_name` - The string name of the property
-///
-/// # Errors
-///
-/// Returns an error string if the property name is not recognized.
-fn parse_property_type(property_name: &str) -> Result<PropertyType, String> {
-    Ok(match PropertyType::from_str(property_name) {
-        Ok(property_type) => property_type,
-        Err(InvalidPropertyType(property_type)) => {
-            return Err(format!("Error: \"{property_type}\" is not a valid PropertyType"))
-        }
-        Err(_) => unreachable!() //All possible Errors have been handles
-    })
+    #[test]
+    fn fixtures_can_be_attached_to_groupings() {
+        assert_eq!(parse("grouping \"Truss 1\""), CliAction::FixtureAdd {
+            name: "Truss 1".into(), fixture_type: FixtureTypeSource::Grouping, addresses: vec![]
+        });
+        assert_eq!(parse("attach A \"Truss 1\""), CliAction::FixtureAttach {
+            fixture_name: "A".into(), parent_name: "Truss 1".into()
+        });
+        assert_eq!(parse("detach A"), CliAction::FixtureDetach { fixture_name: "A".into() });
+    }
 }

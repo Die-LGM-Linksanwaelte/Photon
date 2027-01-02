@@ -1,17 +1,28 @@
 use std::fmt;
 use std::fmt::Formatter;
 use serde::{Deserialize, Serialize};
-use crate::fixture::PropertyType;
+use crate::fixture::{FixtureSummary, PropertyType};
+use crate::gdtf::{GdtfHash, GdtfInfo};
+use crate::programmer_state::ProgrammerState;
 
 /// Represents the full DMX patch configuration mapped out for the client,
 /// structured as a 2D array (universes containing individual channels).
 pub type DMXConfigForClientState = Vec<Vec<DMXConfigurationForClient>>;
 
+/// All GDTFs stored in the kernel, ordered by manufacturer and name.
+pub type GdtfList = Vec<(GdtfHash, GdtfInfo)>;
+
 /// Defines the available data streams or engine states that a client can subscribe to.
-#[derive(Serialize, Deserialize, Debug, PartialEq, Clone)]
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Hash, Clone, Copy)]
 pub enum SubscribeTopic {
     /// The current DMX channel allocation and patch state.
     DMXConfiguration,
+    /// All GDTFs stored in the kernel.
+    Gdtfs,
+    /// The basic data of all fixtures.
+    Fixtures,
+    /// All current values, from the view of the user who has subscribed.
+    Programmer,
 }
 
 /// Container for the actual data payload dispatched during a topic update.
@@ -19,9 +30,17 @@ pub enum SubscribeTopic {
 pub enum TopicPayload {
     /// Payload carrying the synchronized DMX configuration state.
     DMXConfiguration(DMXConfigForClientState),
+    /// Payload carrying all stored GDTFs.
+    Gdtfs(GdtfList),
+    /// Payload carrying all fixtures, in the order in which they were added.
+    Fixtures(Vec<FixtureSummary>),
+    /// Payload carrying the values of the user and the live values of all others.
+    Programmer(ProgrammerState),
 }
 
 /// Specifies the frequency and condition under which the server transmits topic updates.
+///
+/// **Note:** Currently ignored. The kernel always sends changes, but limits how often.
 #[derive(Serialize, Deserialize, Debug, PartialEq, Clone)]
 pub enum UpdateMode {
     /// Updates are only transmitted when the underlying data actually changes.
@@ -55,6 +74,9 @@ impl TopicPayload {
     pub fn get_topic(&self) -> SubscribeTopic {
         match self {
             TopicPayload::DMXConfiguration(..) => SubscribeTopic::DMXConfiguration,
+            TopicPayload::Gdtfs(..) => SubscribeTopic::Gdtfs,
+            TopicPayload::Fixtures(..) => SubscribeTopic::Fixtures,
+            TopicPayload::Programmer(..) => SubscribeTopic::Programmer,
         }
     }
 }
@@ -62,9 +84,7 @@ impl TopicPayload {
 /// Implements the `Display` trait for the [`SubscribeTopic`] enum, providing a human-readable string representation.
 impl fmt::Display for SubscribeTopic {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        match self {
-            SubscribeTopic::DMXConfiguration => f.write_str("DMXConfiguration"),
-        }
+        write!(f, "{self:?}")
     }
 }
 

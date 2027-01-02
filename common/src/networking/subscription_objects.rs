@@ -49,7 +49,6 @@ pub enum UpdateMode {
     Continuous,
 }
 
-
 /// Represents the state of a single DMX channel tailored specifically for clear visual representation
 /// in the client's GUI DMX overview.
 #[derive(Serialize, Deserialize, Debug, Clone)]
